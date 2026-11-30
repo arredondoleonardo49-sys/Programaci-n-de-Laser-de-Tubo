@@ -1556,7 +1556,8 @@ async function cargarBibliotecaDrive(refrescar){
 }
 /* ======================= IGS por corregir: aviso a Ingeniería (2026-11-18) =======================
    Cualquier diferencia entre la descripción del material del programa y el IGS (tubo o tubular) se anota en la raíz de la
-   carpeta central (avisos-igs-por-corregir.json): medida (sección), calibre (pared dibujada) o descripción con error ("3/A").
+   carpeta central (avisos-igs-por-corregir.json): medida (sección), calibre (pared dibujada), descripción con error ("3/A") y, desde
+   2026-11-30, espesor distinto entre piezas del mismo tubular (avisosEspesor).
    La rutina avisar-igs-por-corregir (tarea de Windows cada 10 min en la PC de Leonardo) manda un correo breve a Ingeniería
    con los nuevos, una sola vez por IGS y diferencia. */
 const AVISOS_IGS = 'avisos-igs-por-corregir.json';
@@ -1571,11 +1572,11 @@ async function registrarIgsPorCorregir(){
   lista.forEach(x => { const f = x.f, clave = f.path + '|' + x.tipo + '|' + norm(x.progTxt) + '|' + x.igsTxt;
     let a = mapa.get(clave); if(!a){ a = {clave, alta: new Date().toISOString(), ops: []}; mapa.set(clave, a); nuevos++; }
     Object.assign(a, {tipo: x.tipo, igs: winRuta(f.path.split('/').slice(1).join('/')), carpeta: f.path.split('/')[0], modelo: x.o.ruta, pieza: f.p && f.p.pieza || f.name,
-      igsDice: x.igsTxt, programaDice: x.progTxt, tubularPrograma: x.o.tubular, seccionIGS: x.tipo === 'medida' ? x.igsTxt : '', programa: S.progFile});
+      igsDice: x.igsTxt, programaDice: x.progTxt, tubularPrograma: x.o.tubular, seccionIGS: x.tipo === 'medida' ? x.igsTxt : '', programa: S.progFile}, x.extra || {});
     if(!a.ops.includes(x.o.op)) a.ops.push(x.o.op); });
   if(!nuevos) return;
   try{ d.avisos = [...mapa.values()]; d.actualizado = new Date().toISOString(); await escribirArchivo(S.cenDir, AVISOS_IGS, JSON.stringify(d, null, 2));
-    toast(`${nuevos} ${nuevos === 1 ? 'diferencia' : 'diferencias'} entre la descripción del material y el IGS: se le avisa a Ingeniería por correo`, 'in'); }catch(e){}
+    toast(`${nuevos} IGS por corregir (medida, calibre, espesor o descripción del material): se le avisa a Ingeniería por correo`, 'in'); }catch(e){}
 }
 async function medirNecesarios(){
   let need;
@@ -2157,6 +2158,39 @@ function explotarLaser(){
     const perfil = perfilDe(m);
     for(let i = 0; i < corridas; i++) S.items.push({uid: uid++, tipo: t.key, tipoLabel: t.label, tipoCorto: t.corto, L: m.len, prio: o.idx, op: o.op, ruta: o.ruta, pieza: sm ? f.p.pieza : o.dibujo, fileId: f.id,
       med, cal, pzs, completo, validado: esMult, solo: cb === 'solo', perfil, maquina: o.maquina, grupo: o.maquina + '|' + t.key + (completo ? '|' + f.id : '') + '|' + perfil, ...(sm ? {deMultiple: o.dibujo} : {})});
+  });
+  avisosEspesor();
+}
+/* espesor distinto entre piezas del mismo tubular (Leonardo, 2026-11-30): con pared dibujada distinta no se juntan en un IGS (regla de
+   TubesT) y la pieza de stock no rellena el sobrante. Se avisa a Ingeniería (avisos-igs-por-corregir.json, tipo «espesor») cada IGS cuya
+   pared no es la del calibre del programa (o la de la mayoría, si el programa no dice calibre), cuando en el tubular hay piezas con más de
+   un espesor. Entran las piezas del programa y las de stock de ese tubular y calibre. Lo que pasa de 0.15 mm ya se avisa como «calibre». */
+function avisosEspesor(){
+  const ya = new Set((S.secAviso || []).map(x => x.f && x.f.id)), grupos = new Map();
+  const wTxt = w => (Math.round(w*10)/10).toFixed(1);
+  const sumar = (it, f, m, o, op) => { if(!f || !f.p || !f.p.planta || !m || m.wall == null || ya.has(f.id)) return;
+    let g = grupos.get(it.tipo); if(!g) grupos.set(it.tipo, g = {it, o, piezas: new Map()});
+    let p = g.piezas.get(f.id); if(!p) g.piezas.set(f.id, p = {f, m, w: wTxt(m.wall), o, ops: new Set(), n: 0});
+    p.ops.add(op); p.n++; };
+  S.items.forEach(it => { const f = S.lib.find(x => x.id === it.fileId), o = S.ops.find(x => x.idx === it.prio); if(o) sumar(it, f, f && MEAS[medKey(f)], o, it.op); });
+  if(CFG.usarStock !== false) stockLista().filter(s => s.activo !== false).forEach(s => { const f = stockArchivo(s), m = f && MEAS[medKey(f)]; if(!m || !m.ok) return;
+    grupos.forEach(g => { const it = g.it; if(it.med && s.cal && String(s.cal) === String(it.cal) && Math.abs(m.secA - it.med.b) <= CFG.tolSeccion && Math.abs(m.secB - it.med.a) <= CFG.tolSeccion)
+      sumar(it, f, m, Object.assign({}, g.o, {ruta: f.p.ruta || 'SKU ' + s.sku, op: `STOCK (SKU ${s.sku})`, stock: true}), `STOCK (SKU ${s.sku})`); }); });
+  grupos.forEach(g => {
+    const P = [...g.piezas.values()], walls = new Set(P.map(p => p.w)); if(walls.size < 2) return;
+    const cal = g.it.cal, tP = CFG.calibres[cal];
+    let ref = tP;
+    if(!tP){ const cuenta = {}; P.forEach(p => cuenta[p.w] = (cuenta[p.w] || 0) + p.n); ref = +Object.entries(cuenta).sort((a, b) => b[1] - a[1])[0][0]; }
+    const refTxt = wTxt(ref);
+    P.forEach(p => {
+      if(p.w === refTxt || Math.abs(p.m.wall - ref) <= 0.03) return;
+      const otras = {}; P.filter(q => q !== p).forEach(q => otras[q.w] = (otras[q.w] || 0) + 1);
+      const otrasTxt = Object.entries(otras).sort((a, b) => +a[0] - +b[0]).map(([w, n]) => `${w} mm (${n} IGS)`).join(', ');
+      // el stock no pasa por la revisión de calibre del programa: si se va más de 0.15 mm, se avisa como calibre
+      const tipo = tP && Math.abs(p.m.wall - tP) > 0.15 ? (p.o.stock ? 'calibre' : '') : 'espesor'; if(!tipo) return;
+      const progTxt = tP ? `cal ${cal} (${f2(tP)} mm) · ${g.o.tubular}` : g.o.tubular;
+      p.ops.forEach(op => S.difAviso.push({o: Object.assign({}, p.o, {op}), f: p.f, tipo, igsTxt: `pared ${f2(p.m.wall)} mm`, progTxt, extra: {otras: otrasTxt, tubularPrograma: g.o.tubular}}));
+    });
   });
 }
 /* ======================= Piezas de stock para llenar sobrantes (Leonardo, 2026-11-24) =======================
