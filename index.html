@@ -1669,7 +1669,12 @@ function esNombreMultiple(s){ return /(^|[^A-Z])(MUL|MULT|MULTIPLES?|MULTIPL|MUL
 const winRuta = s => String(s).replace(/\//g, '\\');
 /* lugar de un IGS en la carpeta central: <raíz>/LÍNEA/MODELO/IGS/[sub]/archivo; null si no está dentro de la carpeta IGS de un modelo */
 function lugarCentral(f){
-  const d = String(f.path || '').split('/').slice(1, -1);
+  let d = String(f.path || '').split('/').slice(1, -1);
+  if(d.length && S.cen && S.cen.sinLinea && S.cen.sinLinea.has(d[0])){   // modelo directo en la raíz, sin línea: <raíz>/MODELO/[IGS/[sub]/]archivo
+    if(d.length === 1 && /\.(igs|iges)$/i.test(f.name || '')) return {linea: '', modelo: d[0], sub: '', key: d[0], raiz: true};
+    if(d.length < 2 || !/^IGE?S$/i.test(d[1].trim())) return null;
+    return {linea: '', modelo: d[0], sub: d.slice(2).join('/'), key: d[0]};
+  }
   if(d.length === 2 && /\.(igs|iges)$/i.test(f.name || '')) return {linea: d[0], modelo: d[1], sub: '', key: d[0] + '/' + d[1], raiz: true};   // suelto en la carpeta del modelo, aún sin acomodar
   if(d.length < 3 || !/^IGE?S$/i.test(d[2].trim())) return null;
   return {linea: d[0], modelo: d[1], sub: d.slice(3).join('/'), key: d[0] + '/' + d[1]};
@@ -1841,12 +1846,17 @@ async function leerCentral(){
     } };
     await rec(d, '');
   };
+  const sinLinea = new Set();
   try{
     const tareas = [];
     for(const [ln, dl] of await entradas(h)){
       if(dl.kind !== 'directory') continue;
-      const hijos = (await entradas(dl)).filter(([, e]) => e.kind === 'directory');
-      if(hijos.some(([n]) => /^(IGE?S|ZZX)$/i.test(n))) continue;   // carpeta de modelo suelta en la raíz (estructura anterior): no es una línea
+      const todo = await entradas(dl), hijos = todo.filter(([, e]) => e.kind === 'directory');
+      // modelo puesto directo en la raíz, sin línea: trae sus carpetas IGS/ZZX, o solo archivos IGS/ZZX sin subcarpetas (así suben
+      // los operadores un modelo nuevo, p. ej. 1261 y 212 el 30-nov). Se lee como modelo para usarlo en cuanto se sube (2026-12-01);
+      // la rutina de orden avisa que falta pasarlo a su línea
+      if(hijos.some(([n]) => /^(IGE?S|ZZX)$/i.test(n)) || (!hijos.length && todo.some(([n, e]) => e.kind === 'file' && /\.(igs|iges|zzx)$/i.test(n)))){
+        sinLinea.add(ln); tareas.push([dl, ln]); continue; }
       hijos.forEach(([mn, dm]) => tareas.push([dm, ln + '/' + mn]));
     }
     // varios modelos a la vez: la lectura de la carpeta tarda mucho menos
@@ -1855,7 +1865,7 @@ async function leerCentral(){
   }catch(e){ S.libMsg = ''; renderLib(); toast('No se pudo leer la carpeta central: ' + e.message, 'er'); return false; }
   // mismo orden en todos los equipos (Windows puede listar las carpetas en otro orden): así los empates se resuelven igual
   lib.sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
-  S.cen = {nombre: h.name, mods, porClave};
+  S.cen = {nombre: h.name, mods, porClave, sinLinea};
   // múltiples armados por la plataforma: se marcan para no tomarlos como piezas sueltas del modelo
   const deApp = new Set(); for(const [key, M] of Object.entries(mods)) M.man.multiples.forEach(x => deApp.add(key + '|' + claveDibujo(x.nombre)));
   S.lib = lib.map(it => { const p = parseNombre(it.name, it.path), L = lugarCentral(it);
@@ -1905,7 +1915,7 @@ function exportarFaltantes(){
 async function guardarMultiple(L, nombre, txt, entrada){
   if(!S.cenDir) throw new Error('Abre primero la carpeta central');
   if(!L) throw new Error('No encontré la carpeta de este modelo en la carpeta central');
-  const dm = await (await S.cenDir.getDirectoryHandle(L.linea, {create: true})).getDirectoryHandle(L.modelo, {create: true});
+  const dm = await (L.linea ? await S.cenDir.getDirectoryHandle(L.linea, {create: true}) : S.cenDir).getDirectoryHandle(L.modelo, {create: true});   // sin línea: el modelo está en la raíz
   await (await dm.getDirectoryHandle('ZZX', {create: true})).getDirectoryHandle(MULT_DIR, {create: true});
   await escribirArchivo(await (await dm.getDirectoryHandle('IGS', {create: true})).getDirectoryHandle(MULT_DIR, {create: true}), nombre + '.igs', txt);
   const man = await leerManif(dm); man.multiples = man.multiples.filter(x => x.nombre !== nombre).concat([entrada]);
@@ -2003,7 +2013,8 @@ function armarModelo(lote){
   return {lote, grupos: res, sinMedida, tramos: res.reduce((s, g) => s + g.bars.length, 0), aprov: res.reduce((s, g) => s + g.tot.largoPiezas, 0)/res.reduce((s, g) => s + g.tot.consumo, 0)};
 }
 /* carpeta del modelo en la carpeta central (k = LÍNEA/MODELO) */
-const lugarModelo = k => { const i = String(k || '').indexOf('/'); return i > 0 ? {linea: k.slice(0, i), modelo: k.slice(i + 1), sub: '', key: k} : null; };
+const lugarModelo = k => { const i = String(k || '').indexOf('/'); if(i < 0 && k && S.cen && S.cen.sinLinea && S.cen.sinLinea.has(k)) return {linea: '', modelo: k, sub: '', key: k};
+  return i > 0 ? {linea: k.slice(0, i), modelo: k.slice(i + 1), sub: '', key: k} : null; };
 /* múltiples guardados en la carpeta central para este modelo, su .zzx y si alguno de sus dibujos cambió desde entonces */
 function manifModelo(k){
   const L = lugarModelo(k), C = S.cen && L && S.cen.mods[L.key]; if(!C) return [];
