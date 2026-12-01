@@ -1245,17 +1245,17 @@ const msgSoloProg = () => `Solo los programadores (${nombresProg()}) generan y a
 function paqueteBorrador(R){
   const D = [], ix = new Map(), s = v => { v = v == null ? '' : String(v); if(!ix.has(v)){ ix.set(v, D.length); D.push(v); } return ix.get(v); }, r1 = n => Math.round((+n || 0)*10)/10;
   const grupos = R.grupos.map(g => ({tipo: g.tipo, grupo: g.grupo, maquina: g.maquina || '', perfil: g.perfil || '', completo: !!g.completo, dibujo: g.dibujo || '', label: g.label, corto: g.corto, kgm: g.kgm, sku: g.sku || '', nSku: g.nSku || 0, tramo: g.tramo, tot: g.tot,
-    largas: (g.largas || []).map(p => [s(p.pieza), s(p.ruta), r1(p.L)]),
+    largas: (g.largas || []).map(p => [s(p.pieza), s(p.ruta), r1(p.L), p.prio == null ? -1 : p.prio]),
     bars: g.bars.map(b => ({id: b.id, P: b.P, o: b.origen, ri: b.recorteId || '', rn: b.recorteNuevo || '', r: b.recorte || 0, c: r1(b.consumo), a: +(+b.aprov || 0).toFixed(4), u: r1(b.usado), so: b.solo ? 1 : 0, ch: b.ch, ce: b.chExt ? 1 : 0,
       p: b.piezas.map(p => [r1(p.x), r1(p.L), s(p.op), s(p.ruta), s(p.pieza), s(p.fileId), r1(p.consumo), p.pzs > 1 ? p.pzs : 0, p.completo ? 1 : 0, p.prio || 0])}))}));
-  return JSON.stringify({v: 1, id: R.id, fecha: R.fecha, archivo: R.archivo || '', autor: (S.cuenta && S.cuenta.nombre) || '', D, grupos});
+  return JSON.stringify({v: 1, id: R.id, fecha: R.fecha, archivo: R.archivo || '', autor: (S.cuenta && S.cuenta.nombre) || '', ver: R.ver || '', D, grupos});
 }
 function resDePaquete(txt){
   const d = JSON.parse(txt), D = d.D;
-  const grupos = d.grupos.map(g => Object.assign({}, g, {largas: g.largas.map(a => ({pieza: D[a[0]], ruta: D[a[1]], L: a[2]})),
+  const grupos = d.grupos.map(g => Object.assign({}, g, {largas: g.largas.map(a => Object.assign({pieza: D[a[0]], ruta: D[a[1]], L: a[2]}, a[3] >= 0 ? {prio: a[3]} : {})),
     bars: g.bars.map(b => ({id: b.id, tipo: g.tipo, P: b.P, origen: b.o, recorteId: b.ri, recorteNuevo: b.rn, recorte: b.r, consumo: b.c, aprov: b.a, usado: b.u, solo: !!b.so, ch: b.ch, chExt: !!b.ce, maquina: g.maquina, completo: g.completo, tipoLabel: g.label,
       piezas: b.p.map(a => Object.assign({x: a[0], L: a[1], op: D[a[2]], ruta: D[a[3]], pieza: D[a[4]], fileId: D[a[5]], consumo: a[6], prio: a[9]}, a[7] ? {pzs: a[7]} : {}, a[8] ? {completo: true} : {}))}))}));
-  return {id: d.id, fecha: d.fecha, archivo: d.archivo, autor: d.autor, grupos, guardado: false, aprobado: false, compartido: true};
+  return {id: d.id, fecha: d.fecha, archivo: d.archivo, autor: d.autor, ver: d.ver || '', grupos, guardado: false, aprobado: false, compartido: true};
 }
 /* sube el borrador para los programadores; si no se puede, se queda solo en este equipo */
 async function subirBorradorComp(R){
@@ -1871,7 +1871,7 @@ async function leerCentral(){
   S.lib = lib.map(it => { const p = parseNombre(it.name, it.path), L = lugarCentral(it);
     if(L && enMultiples(L.sub)) p.multiple = true;   // todo lo de IGS/MULTIPLES es múltiple, aunque el nombre traiga un error de dedo (MULTIPE, MULTUIPLE…)
     if(L && deApp.has(L.key + '|' + p.clave)) Object.assign(p, {multiple: true, plataforma: true}); return Object.assign(it, {p}); });
-  S.raw = {}; S.match = null; S.libMsg = '';
+  S.raw = {}; S.match = null; S.libMsg = ''; S.cenTs = Date.now();   // cuándo se leyó: el cuadre avisa si los múltiples son de antes
   const t = cuentaCentral(); S.libSrc = `Carpeta central ${h.name} · ${f0(t.mods)} modelos · ${f0(lib.length)} IGS · ${f0(t.zzx)} .zzx`;
   return true;
 }
@@ -2342,7 +2342,7 @@ async function generar(){
     g.bars.forEach(b => { const n = cons[t.corto] = (cons[t.corto] || 0) + 1, nn = String(n).padStart(2, '0');
       b.id = `${pid}-${t.corto}-${nn}`; b.tipoLabel = t.label; b.maquina = g.maquina; b.completo = g.completo;
       if(b.recorte) b.recorteNuevo = 'R' + t.corto + '-' + sello + nn; }); });
-  S.res = {id: pid, fecha: Date.now(), cfg: c, grupos: res, archivo: S.progFile, guardado: false}; S.consSel = null; guardarBorrador();
+  S.res = {id: pid, fecha: Date.now(), cfg: c, grupos: res, archivo: S.progFile, ver: verCorta(), lect: S.cenTs || 0, guardado: false}; S.consSel = null; guardarBorrador();
   showTab('mult'); toast('Múltiples generados' + (nStock ? ` · ${nStock} piezas de stock en los sobrantes` : '') + (API.on() ? ' · compartiendo con los programadores…' : ''));
   if(API.on()){ S.generando = true; const ok = await subirBorradorComp(S.res); S.generando = false;
     if(ok) toast(programadores().length > 1 ? 'Borrador compartido: ' + nombresProg() + ' ven los mismos múltiples' : 'Borrador compartido en el servidor'); renderAll(); }
@@ -3320,20 +3320,38 @@ function cuadrePrograma(R){
   const en = new Map(); let conPrio = false;
   R.grupos.forEach(g => g.bars.forEach(b => b.piezas.forEach(p => { if(p.prio == null || esStock(p)) return; conPrio = true; en.set(p.prio, (en.get(p.prio) || 0) + (p.pzs > 1 ? p.pzs : 1)); })));
   if(!conPrio) return null;
+  // piezas que no cupieron en el tramo, por renglón (los borradores anteriores al 2026-12-01 no guardan el renglón: se buscan por modelo y pieza)
+  const largas = R.grupos.flatMap(g => (g.largas || []).map(p => Object.assign({tramo: g.tramo}, p)));
+  const pzsDe = l => l.reduce((s, i) => s + (i.pzs > 1 ? i.pzs : 1), 0);
   const filas = S.ops.map(o => {
-    const req = Math.round(o.cant || o.progra * o.xMueble) || 0, n = en.get(o.idx) || 0, it = S.items.find(i => i.prio === o.idx), fu = S.fuera.find(x => x.o === o);
+    const req = Math.round(o.cant || o.progra * o.xMueble) || 0, n = en.get(o.idx) || 0, its = S.items.filter(i => i.prio === o.idx), it = its[0], fu = S.fuera.find(x => x.o === o);
     const tipo = n === req ? 'ok' : o.omitir ? 'aparte' : n < req ? 'faltan' : 'sobran';
-    const motivo = tipo === 'aparte' ? o.omitir : tipo === 'faltan' ? (fu ? fu.motivo : 'Más largas que el tramo') : tipo === 'sobran' ? (it && it.pzs > 1 ? `El MULTIPLE trae ${it.pzs} piezas y no tiene pieza suelta (o hay varias posibles): se cortan ${n}` : 'Se cortan de más') : '';
-    return {o, req, n, dif: n - req, tipo, motivo};
+    let motivo = '', regenerar = false;
+    if(tipo === 'aparte') motivo = o.omitir;
+    else if(tipo === 'sobran') motivo = it && it.pzs > 1 ? `El MULTIPLE trae ${it.pzs} piezas y no tiene pieza suelta (o hay varias posibles): se cortan ${n}` : 'Se cortan de más';
+    else if(tipo === 'faltan'){
+      // la causa real (Leonardo, 2026-12-01): antes, a todo lo que faltaba sin otro motivo se le ponía «Más largas que el tramo»
+      const lg = largas.filter(p => p.prio != null ? p.prio === o.idx : p.ruta === o.ruta && it && p.pieza === it.pieza);
+      if(fu) motivo = fu.motivo;
+      else if(lg.length) motivo = `Más larga que el tramo útil: mide ${f0(lg[0].L)} mm (tramo de ${f0(lg[0].tramo || CFG.tramo)} mm, menos el chuck)`;
+      else if(pzsDe(its) > n){ regenerar = true; motivo = 'No está en los múltiples generados: se generaron antes de que la plataforma pudiera acomodarla. Vuelve a generar'; }
+      else motivo = its.length ? `Solo ${pzsDe(its)} de ${req} piezas se pueden acomodar: revisa el renglón en Programa` : 'No hay piezas para acomodar: revisa el renglón en Programa';
+    }
+    return {o, req, n, dif: n - req, tipo, motivo, regenerar};
   }).filter(f => f.req || f.n);
   const suma = (t, fn) => filas.filter(f => f.tipo === t).reduce((s, f) => s + fn(f), 0);
   const r = {filas, req: filas.reduce((s, f) => s + f.req, 0), n: filas.reduce((s, f) => s + f.n, 0), faltan: suma('faltan', f => -f.dif), sobran: suma('sobran', f => f.dif), aparte: suma('aparte', f => f.req)};
+  // múltiples de antes: con otra versión de la plataforma o antes de la última lectura de la carpeta central
+  r.regenerar = filas.filter(f => f.regenerar).length;
+  r.verVieja = R.ver && R.ver !== verCorta() ? R.ver : '';
+  r.lectNueva = !!(R.lect && S.cenTs && S.cenTs > R.lect) || (!R.lect && !!S.cenTs && R.fecha && S.cenTs > R.fecha);
   r.mal = r.faltan > 0 || r.sobran > 0; return r;
 }
 function cuadreHtml(cq){
   if(!cq) return '';
   const malas = cq.filas.filter(f => f.tipo !== 'ok');
   return `<details class="card" ${cq.mal ? 'open' : ''}><summary><b>${cq.mal ? '⚠ No cuadra con el programa' : '✓ Cuadra con el programa'}</b> <span class="mut sm" title="Cada renglón del programa (OP y dibujo) contra las piezas que quedaron en los múltiples">${f0(cq.req)} piezas pedidas · ${f0(cq.n)} en múltiples${cq.faltan ? ` · <b style="color:var(--er)">faltan ${f0(cq.faltan)}</b>` : ''}${cq.sobran ? ` · <b style="color:var(--wa)">sobran ${f0(cq.sobran)}</b>` : ''}${cq.aparte ? ' · ' + f0(cq.aparte) + ' se cortan aparte' : ''}</span></summary>
+    ${cq.regenerar ? `<p class="sm" style="margin:8px 0 0;color:var(--wa)">⟳ <b>Vuelve a generar:</b> ${cq.regenerar === 1 ? 'un renglón del programa ya se puede acomodar y no está' : cq.regenerar + ' renglones del programa ya se pueden acomodar y no están'} en estos múltiples. Se generaron ${cq.verVieja ? `con la versión v${esc(cq.verVieja)} de la plataforma (ahora v${verCorta()})` : cq.lectNueva ? 'antes de la última lectura de la carpeta central' : 'antes de que la plataforma pudiera acomodar esas piezas'}.</p>` : ''}
     ${malas.length ? `<div class="tw" style="margin-top:8px"><table><tr><th>OP</th><th>Modelo</th><th>Dibujo</th><th class="n">Pide</th><th class="n">En múltiples</th><th>Motivo</th></tr>${malas.map(f => `<tr><td class="sm">${esc(f.o.op)}</td><td>${esc(f.o.ruta)}</td><td>${esc(f.o.dibujo)}</td><td class="n">${f.req}</td><td class="n"><b style="color:var(--${f.tipo === 'faltan' ? 'er' : f.tipo === 'sobran' ? 'wa' : 'text2'})">${f.n}</b></td><td class="sm">${esc(f.motivo)}</td></tr>`).join('')}</table></div>`
       : '<p class="mut sm" style="margin:8px 0 0">Cada renglón del programa (OP y dibujo) tiene en los múltiples exactamente las piezas que pide.</p>'}</details>`;
 }
