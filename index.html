@@ -2423,6 +2423,9 @@ async function igsTramo(bar, label){
 /* tramo de un dibujo completo (MULTIPLE de Ingeniería): se entrega el IGS original, así se reutiliza su alta en TubesT */
 const esCompleto = bar => bar.completo || (bar.piezas.length > 0 && bar.piezas.every(p => p.completo) && new Set(bar.piezas.map(p => p.fileId)).size === 1);
 async function descargarTramo(bar, label, registrar){
+  // antes de bajar: las piezas se orientan solas con la costura del lote (2026-12-01); solo si no se puede, se pregunta
+  const gB = S.res && S.res.grupos.find(g => g.bars.includes(bar)) || null;
+  await orientarAuto({maq: bar.maquina || (gB && gB.maquina) || '', tipo: bar.tipo || (gB && gB.tipo) || ''});
   if(!costuraOk(bar)) return;   // cara A sobre la costura del lote: se avisa antes de cortar
   try{
     await esperarCarpeta();
@@ -2588,6 +2591,52 @@ async function girarPiezas(bars, cambios){
   catch(e){ vivos.forEach((b, j) => b.piezas.forEach((p, i) => { if(antes[j][i]) p.rot = antes[j][i]; else delete p.rot; })); throw e; }
 }
 const puedeMarcarCara = () => esOperador() || esProgramador();
+/* ======================= Orientación automática con la costura (Leonardo, 2026-12-01) =======================
+   Con la costura del lote indicada y la cara de costura (o la cara A) de cada pieza, la plataforma gira sola cada pieza: su cara
+   de costura queda sobre la costura del lote y su cara A fuera. El operador ya no gira a mano. Se hace al indicar la costura del
+   lote, al marcar una cara, al abrir 🔍 Ver, antes de bajar el IGS y cuando llega un programa, en todos los tramos sin cortar de
+   esa máquina y tubular. Un dibujo completo gira entero. Se guarda como cualquier giro (en el servidor si está aprobado). */
+function giroComun(bar, cs, tipo){   // dibujo completo: el giro con el que más piezas quedan bien (empata: el que ya tiene)
+  const g0 = GEO_R.get(bar.piezas[0].fileId), r0 = normRot(bar.piezas[0].rot), okCon = rr => bar.piezas.filter(p => evalOrient(Object.assign({}, p, {rot: rr}), GEO_R.get(p.fileId), cs, tipo).ok).length;
+  return girosDe(g0, tipo).reduce((best, rr) => { const n = okCon(rr); return n > best.n || (n === best.n && rr === r0) ? {rr, n} : best; }, {rr: r0, n: okCon(r0)}).rr;
+}
+let oriCorriendo = null;
+async function orientarAuto(o){
+  o = o || {}; const R = S.res;
+  if(!R || !puedeMarcarCara()) return 0;
+  if(oriCorriendo) await oriCorriendo.catch(() => {});   // uno a la vez: dos clics seguidos no se pisan
+  let fin; oriCorriendo = new Promise(r => fin = r);
+  try{
+    const tramos = [];
+    R.grupos.forEach(g => g.bars.forEach(b => { const maq = b.maquina || g.maquina || '', tipo = b.tipo || g.tipo || '';
+      if(b.estado === 'Cortado' || !b.piezas || !b.piezas.length) return;
+      if(o.maq != null && (maq !== o.maq || tipo !== o.tipo)) return;
+      if(costuraDe(maq, tipo)) tramos.push({b, tipo, cs: costuraDe(maq, tipo)}); }));
+    const conCara = p => costuraP(p) || caraA(p, GEO_R.get(p.fileId));
+    if(!tramos.some(t => t.b.piezas.some(p => costuraP(p) || (S.carasA || {})[claveCara(p.fileId)] || CFG.caraARegla))) return 0;
+    // la regla de cara A de Ingeniería necesita la geometría: se lee una vez por IGS (solo si hay regla)
+    if(CFG.caraARegla) await Promise.all([...new Set(tramos.flatMap(t => t.b.piezas.map(p => p.fileId)))].filter(id => !GEO_R.has(id)).map(id => Promise.resolve(geoDe(id)).catch(() => null)));
+    const cambios = [];
+    tramos.forEach(({b, tipo, cs}) => { const antes = b.piezas.map(p => p.rot);
+      const poner = (p, r) => { r = normRot(r); if(r) p.rot = r; else delete p.rot; };
+      if(esCompleto(b)){ if(b.piezas.some(p => !evalOrient(p, GEO_R.get(p.fileId), cs, tipo).ok)){ const r = giroComun(b, cs, tipo); b.piezas.forEach(p => poner(p, r)); } }
+      else b.piezas.forEach(p => { if(!conCara(p)) return; const e = evalOrient(p, GEO_R.get(p.fileId), cs, tipo); if(!e.ok && e.mejor !== normRot(p.rot)) poner(p, e.mejor); });
+      if(b.piezas.some((p, i) => normRot(p.rot) !== normRot(antes[i]))) cambios.push({b, antes}); });
+    if(!cambios.length) return 0;
+    try{ if(R.aprobado) await API.upsert('tramos', cambios.map(c => ({id: c.b.id, piezas: c.b.piezas}))); else guardarBorrador(); }
+    catch(e){ cambios.forEach(c => c.b.piezas.forEach((p, i) => { if(c.antes[i]) p.rot = c.antes[i]; else delete p.rot; })); toast('No se pudo guardar la orientación de las piezas: ' + e.message, 'er'); return 0; }
+    const n = cambios.reduce((s, c) => s + c.b.piezas.filter((p, i) => normRot(p.rot) !== normRot(c.antes[i])).length, 0);
+    if(!o.callado) toast(`⟳ ${n} ${n === 1 ? 'pieza girada' : 'piezas giradas'} sola${n === 1 ? '' : 's'} en ${cambios.length} ${cambios.length === 1 ? 'tramo' : 'tramos'} con la costura del lote: cara de costura sobre la costura y cara A fuera${R.aprobado ? ' (guardado para todos los equipos)' : ''}`, 'ok');
+    return n;
+  } finally { fin(); oriCorriendo = null; }
+}
+/* cuando llega un programa o cambian las caras: se orienta solo una vez por estado (programa + costuras del lote + caras) */
+function orientarAlLlegar(){
+  const R = S.res; if(!R || !R.aprobado || !puedeMarcarCara()) return;
+  const k = R.id + '|' + JSON.stringify(leerJSON('mt-costura', {}) || {}) + '|' + hash36(JSON.stringify([S.costurasP || {}, S.carasA || {}]));
+  if(S.oriClave === k) return; S.oriClave = k;
+  orientarAuto({}).then(n => { if(n) renderAll(); }).catch(() => {});
+}
 
 /* visor de un tramo: todas sus piezas acomodadas con su geometría, en 3D o en planta, frente y sección, con zoom.
    o.bars = los tramos iguales del múltiple (el giro de una pieza va a todos); o.maquina / o.tipo cuando el tramo no los trae */
@@ -2597,6 +2646,8 @@ async function abrirVisorTramo(bar, label, colorOf, o){
   const grupo = o.bars && o.bars.length ? o.bars : null, vivo = grupo ? grupo.find(b => b.estado !== 'Cortado') || grupo[0] : bar;
   const geos = await Promise.all(vivo.piezas.map(p => geoDe(p.fileId)));
   if(!geos.some(Boolean)) return toast(S.cenDir ? 'No pude leer los IGS de este tramo en la carpeta central' : 'Conecta la carpeta central (aviso de arriba) para ver el dibujo de las piezas', 'er');
+  // con la costura del lote ya indicada, se ve el tramo con las piezas ya orientadas (2026-12-01)
+  if(grupo) await orientarAuto({maq: vivo.maquina || o.maquina || '', tipo: vivo.tipo || o.tipo || '', callado: true});
   S.visor = {tramo: {bar: vivo, bars: grupo, label, geos, col: colorOf || colorMap(), maq: vivo.maquina || o.maquina || '', tipo: vivo.tipo || o.tipo || '', cam: null, marca: -1}, vista: '3D'};
   dibujarVisorTramo(); $('toast') && ($('toast').style.display = 'none');
 }
@@ -2641,7 +2692,8 @@ function dibujarVisorTramo(){
   $('vFit').onclick = () => { if(en3D){ t.cam = cam3DTodo(t, $('v3d').getBoundingClientRect().width); dibujar3D(); } else { const s = $('vSvg'); setVB(s, Object.assign({}, s._home)); } };
   // costura, giro y cara A: se guardan y se redibuja el visor y, atrás, la lista de múltiples (avisos y dibujo de las piezas)
   const redibujar = () => { renderAll(); if(S.visor) dibujarVisorTramo(); };
-  mo.querySelectorAll('[data-cos]').forEach(b => b.onclick = () => { ponerCostura(t.maq, t.tipo, b.dataset.cos); redibujar(); });
+  // al indicar la costura del lote, las piezas de todos los tramos sin cortar de esta máquina y tubular se orientan solas (2026-12-01)
+  mo.querySelectorAll('[data-cos]').forEach(b => b.onclick = async () => { ponerCostura(t.maq, t.tipo, b.dataset.cos); if(b.dataset.cos) await orientarAuto({maq: t.maq, tipo: t.tipo}); redibujar(); });
   const girar = async cambios => { try{ await girarPiezas(t.bars, cambios); toast(S.res && S.res.aprobado ? 'Giro guardado: el IGS de este múltiple sale girado en todos los equipos' : 'Giro listo: se guarda al aprobar el programa'); }catch(e){ toast('No se pudo guardar el giro: ' + e.message, 'er'); } redibujar(); };
   mo.querySelectorAll('[data-gir]').forEach(b => b.onclick = e => { e.stopPropagation(); const i = +b.dataset.gir, p = bar.piezas[i], nr = normRot((p.rot || 0) + pasoGiro(geos[i], t.tipo));
     girar((esCompleto(bar) ? bar.piezas.map((q, j) => j) : [i]).map(j => [j, nr])); });
@@ -2652,7 +2704,8 @@ function dibujarVisorTramo(){
   mo.querySelectorAll('[data-pcc]').forEach(b => b.onclick = async e => { e.stopPropagation(); const [si, c] = b.dataset.pcc.split('|'), i = +si, p = bar.piezas[i]; t.marcaC = -1;
     if(c === 'x') return dibujarVisorTramo();
     const a = caraA(p, geos[i]); if(c !== '-' && a && caraGirada(a.c, p.rot) === c) { toast('Esa es la cara A de la pieza: la costura debe ir en otra cara', 'er'); return dibujarVisorTramo(); }
-    try{ await guardarCara(p.fileId, c === '-' ? '' : caraGirada(c, 360 - normRot(p.rot)), 'C'); toast(c === '-' ? 'Se quitó la cara de costura de ' + p.pieza : `Costura de ${p.pieza}: ${CARA_TXT[c]}. Se recuerda para esta pieza en todos los programas`); }
+    try{ await guardarCara(p.fileId, c === '-' ? '' : caraGirada(c, 360 - normRot(p.rot)), 'C'); toast(c === '-' ? 'Se quitó la cara de costura de ' + p.pieza : `Costura de ${p.pieza}: ${CARA_TXT[c]}. Se recuerda para esta pieza en todos los programas`);
+      if(c !== '-') await orientarAuto({maq: t.maq, tipo: t.tipo}); }   // esta pieza (aquí y en los demás tramos) gira sola a la costura del lote
     catch(err){ toast('No se pudo guardar la cara de costura: ' + err.message, 'er'); }
     redibujar(); });
   mo.querySelectorAll('[data-mca]').forEach(b => b.onclick = e => { e.stopPropagation(); t.marca = +b.dataset.mca; t.marcaC = -1; dibujarVisorTramo(); });
@@ -2660,7 +2713,8 @@ function dibujarVisorTramo(){
     if(c === 'x') return dibujarVisorTramo();
     if(c !== '-' && costuraP(p) && caraGirada(costuraP(p), p.rot) === c){ toast('Esa es la cara de costura de la pieza: la cara A debe ser otra', 'er'); return dibujarVisorTramo(); }
     // lo que se ve ahora en 3D ya trae el giro: se guarda la cara de la pieza sin girar
-    try{ await guardarCaraA(p.fileId, c === '-' ? '' : caraGirada(c, 360 - normRot(p.rot))); toast(c === '-' ? 'Se quitó la marca de cara A de ' + p.pieza : `Cara A de ${p.pieza}: ${CARA_TXT[c]}. Se recuerda para esta pieza en todos los programas`); }
+    try{ await guardarCaraA(p.fileId, c === '-' ? '' : caraGirada(c, 360 - normRot(p.rot))); toast(c === '-' ? 'Se quitó la marca de cara A de ' + p.pieza : `Cara A de ${p.pieza}: ${CARA_TXT[c]}. Se recuerda para esta pieza en todos los programas`);
+      if(c !== '-') await orientarAuto({maq: t.maq, tipo: t.tipo}); }
     catch(err){ toast('No se pudo guardar la cara A: ' + err.message, 'er'); }
     redibujar(); });
   if(en3D){
@@ -3241,6 +3295,7 @@ function renderMultOperador(){
   // otra vez (Leonardo, 2026-11-26): el operador giró una pieza después de bajarlo y ya no le salía el botón; solo baja, no cambia el estado
   el.querySelectorAll('[data-opigs2]').forEach(b => b.onclick = async () => { const {g, x} = deRef(b.dataset.opigs2); await descargarTramo(x.b, g.label, null); });
   el.querySelectorAll('[data-opfin]').forEach(b => b.onclick = async () => { const {x} = deRef(b.dataset.opfin); await terminarVarios(x.bars.filter(bb => bb.estado === 'En proceso').map(bb => bb.id)); S.res = resDeGuardado(res.id); renderMultOperador(); });
+  orientarAlLlegar();   // programa nuevo o caras nuevas: las piezas se orientan solas con la costura del lote de esta máquina
 }
 function renderMult(){
   if(esOperador()) return renderMultOperador();
