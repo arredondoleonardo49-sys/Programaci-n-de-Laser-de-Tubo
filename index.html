@@ -1341,13 +1341,17 @@ function leerHojaPrograma(rows, maq, sn, ocultas, ops, hechas){
     const H = rows[hi].map(c => norm(c).replace(/\s+/g, ' ').trim()), col = re => H.findIndex(h => re.test(h));
     const cM = col(/^MODELO/), cO = col(/^OP$/), cQ = col(/^CANT\.?$/), cF = col(/FAMILIA/), cP = col(/^PARTE/), cT = col(/TUBULAR/), cX = col(/X MUEBLE/), cG = col(/PROGRA/), cD = col(/DIBUJO/), cB = col(/OBSERVACIONES/), cC = col(/^CORTADO/);
     if(cD < 0 || cT < 0) throw new Error(`En "${sn}" faltan las columnas "Nombre del dibujo" o "Tubular"`);
+    // las columnas con que el OEE arma el id de la pieza en Piezas_Medidas (pzInfo del OEE: encabezado exacto, en minúsculas)
+    const H0 = rows[hi].map(c => String(c == null ? '' : c).trim().toLowerCase()), c0 = re => H0.findIndex(h => re.test(h));
+    const zM = c0(/^modelo$/), zP = c0(/^parte$/), zD = c0(/dibujo/), zT = c0(/^tubular$/);
     rows.slice(hi + 1).forEach((r, i) => {
       const fila = hi + 1 + i; if(ocultas[fila] && ocultas[fila].hidden) return;
       const dib = String(r[cD] == null ? '' : r[cD]).trim(), txt = r.join(' ');
       if(!dib || /TOTAL/i.test(txt) || /#N\/A|#REF!/i.test(txt)) return;
       const v = c => c >= 0 ? String(r[c] == null ? '' : r[c]).trim() : '';
       const o = {maquina: maq, hoja: sn, fila: fila + 1, op: v(cO) || sn + ' fila ' + (fila + 1), ruta: v(cM), familia: v(cF), parte: v(cP), desc: v(cP), tubular: v(cT),
-        cant: num(r[cQ]), xMueble: num(r[cX]), progra: num(r[cG]), dibujo: dib, obs: v(cB), inicio: null, idx: idx++};
+        cant: num(r[cQ]), xMueble: num(r[cX]), progra: num(r[cG]), dibujo: dib, obs: v(cB), inicio: null, idx: idx++,
+        pz: {modelo: v(zM), parte: v(zP), dibujo: v(zD), tubular: v(zT)}};
       const ya = hechas && hechas[i] > 0 ? Math.min(hechas[i], o.cant) : 0;
       if(ya){ o.avance = ya; o.cant = o.cant - ya; }
       if(/NO CORTAR/i.test(dib)) o.omitir = dib;
@@ -1595,6 +1599,77 @@ async function registrarIgsPorCorregir(){
   try{ d.avisos = [...mapa.values()]; d.actualizado = new Date().toISOString(); await escribirArchivo(S.cenDir, AVISOS_IGS, JSON.stringify(d, null, 2));
     toast(`${nuevos} IGS por corregir (medida, calibre, espesor o descripción del material): se le avisa a Ingeniería por correo`, 'in'); }catch(e){}
 }
+/* ======================= Medidas de piezas para el OEE (Leonardo, 2026-12-02) =======================
+   El OEE registra el consumo de tubular de GW1 / GW2 con el largo de cada pieza (hoja Piezas_Medidas, id = Modelo + Parte del
+   programa) y llena solo el de las OPs cortadas sin consumo. Los operadores a veces no capturan la medida: aquí se publica el largo
+   medido del IGS de cada renglón ligado (de un MULTIPLE, el de su pieza suelta; sin pieza suelta no se publica).
+   - No pisa lo capturado a mano: escribe solo si no hay medida, o si la que hay es de esta plataforma (origen «igs») y cambió más
+     de 0.1 cm. Si no se puede leer la base del OEE, no escribe nada.
+   - Una misma pieza (Modelo + Parte) con largos distintos en el programa no se publica.
+   - Solo con la sesión del OEE de Líder o Ingeniero (su token); el operador, el equipo de operador y el banco no publican. */
+const OEE_GAS = 'https://script.google.com/macros/s/AKfycbyHIDNup0sFJoOWS0T7r68jimuPRGc5geDl2wck4c0-Y1XEeZ8I-Ujuh3eiHR_QntVr/exec', OEE_PZ_KEY = 'oee_piezas_medidas_v1';
+const pzN = s => String(s == null ? '' : s).trim().toUpperCase().replace(/\s+/g, ' ');   // pzNorm del OEE
+async function oeePost(params){
+  const t = localStorage.getItem(OEE_AUTH_KEY); if(!t) throw new Error('Sin sesión del OEE');
+  const r = await fetch(OEE_GAS, {method: 'POST', credentials: 'omit', headers: {'Content-Type': 'text/plain;charset=utf-8'}, body: JSON.stringify(Object.assign({}, params, {t}))});
+  let d = null; try{ d = JSON.parse(await r.text()); }catch(e){}
+  if(d && d.tok) try{ localStorage.setItem(OEE_AUTH_KEY, d.tok); }catch(e){}   // el servidor renueva el token mientras se use (igual que el OEE)
+  if(!d || typeof d !== 'object') throw new Error('Sin respuesta del OEE');
+  if(d.error) throw new Error(d.error);
+  return d;
+}
+/* base de medidas del OEE: la del servidor junto con la de este navegador (lo capturado aquí que aún no sube). null si no se pudo leer */
+let PZ_BASE = null, PZ_OCUPADO = false;
+async function basePiezasOEE(){
+  if(PZ_BASE && Date.now() - PZ_BASE.ts < 10*60e3) return PZ_BASE.map;
+  let rows; try{ rows = (await oeePost({action: 'read', sheet: 'Piezas_Medidas'})).rows; }catch(e){ console.warn('Piezas_Medidas del OEE', e.message); return null; }
+  if(!Array.isArray(rows)) return null;
+  let loc = []; try{ loc = JSON.parse(localStorage.getItem(OEE_PZ_KEY) || '[]'); }catch(e){}
+  const map = new Map();
+  rows.concat(Array.isArray(loc) ? loc : []).forEach(r => { if(!r || !r.id) return; const e = map.get(r.id);
+    // si alguna de las dos la tiene capturada a mano (o sin origen: capturas de antes), cuenta como manual
+    if(!e || (String(e.origen || '') === 'igs' && String(r.origen || '') !== 'igs')) map.set(r.id, r); });
+  PZ_BASE = {ts: Date.now(), map};
+  return map;
+}
+/* el renglón → la pieza que se publica ({id, row}), o null */
+function medidaPiezaOEE(o){
+  if(!['GW1', 'GW2'].includes(o.maquina) || !o.pz || !o.pz.modelo || !o.pz.parte) return null;
+  if(o.omitir && o.omitir !== 'Ya marcado como cortado' && !/^Ya cortado/.test(o.omitir)) return null;   // NO CORTAR, dibujo en la máquina
+  const x = S.match && S.match[o.idx]; if(!x || !x.f) return null;
+  let f = x.f;
+  if(esMultipleYa(f)){ const s = sueltaDe(o, f); if(!s.f) return null; f = s.f; } else if((f.p.n || 1) > 1) return null;
+  const m = MEAS[medKey(f)]; if(!m || !m.ok || !(m.len > 0)) return null;
+  const id = 'pz|' + pzN(o.pz.modelo) + '|' + pzN(o.pz.parte);
+  return {id, row: {id, modelo: o.pz.modelo, parte: o.pz.parte, dibujo: o.pz.dibujo, tubular: o.pz.tubular || o.tubular, largo: Math.round(m.len)/10, maquina: o.maquina,
+    origen: 'igs', archivo: f.path ? winRuta(f.path.split('/').slice(1).join('/')) : f.name, updatedBy: 'IGS Láser Tubo'}};
+}
+async function publicarMedidasOEE(){
+  if(PZ_OCUPADO || S.formato !== 'laser' || !S.ops || !S.ops.length) return;
+  const c = cuentaOEEBase(); let tok = null; try{ tok = localStorage.getItem(OEE_AUTH_KEY); }catch(e){}
+  if(!tok || !c || c.operador || c.id === 'banco' || equipoOp()) return;
+  const porId = new Map(), dudosas = new Set();
+  S.ops.forEach(o => { const p = medidaPiezaOEE(o); if(!p) return; const e = porId.get(p.id);
+    if(!e) porId.set(p.id, p.row); else if(Math.abs(e.largo - p.row.largo) > 0.1 + 1e-6) dudosas.add(p.id); });
+  dudosas.forEach(id => porId.delete(id));
+  if(!porId.size) return;
+  PZ_OCUPADO = true;
+  try{
+    const base = await basePiezasOEE(); if(!base) return;
+    const nuevas = [...porId.values()].filter(r => { const e = base.get(r.id); if(!e) return true;
+      return String(e.origen || '') === 'igs' && Math.abs((parseFloat(e.largo) || 0) - r.largo) > 0.1 + 1e-6; });
+    if(!nuevas.length) return;
+    let ok = 0, err = ''; const cola = nuevas.slice();
+    const guardarLocal = row => { try{ let L = JSON.parse(localStorage.getItem(OEE_PZ_KEY) || '[]'); if(!Array.isArray(L)) L = [];
+      localStorage.setItem(OEE_PZ_KEY, JSON.stringify(L.filter(x => x && x.id !== row.id).concat(row))); }catch(e){} };
+    const worker = async () => { while(cola.length && !err){ const row = Object.assign({}, cola.shift(), {updatedAt: new Date().toISOString()});
+      try{ await oeePost({action: 'upsert', sheet: 'Piezas_Medidas', data: JSON.stringify(row)}); ok++; base.set(row.id, row); guardarLocal(row); }
+      catch(e){ err = e.message; } } };
+    await Promise.all([worker(), worker(), worker()]);
+    if(ok) toast(`OEE: ${ok} ${ok === 1 ? 'pieza nueva' : 'piezas nuevas'} con su largo medido del IGS (base de medidas de GW1 / GW2)`, 'in');
+    if(err) console.warn('No se publicaron todas las medidas en el OEE:', err);
+  } finally { PZ_OCUPADO = false; }
+}
 async function medirNecesarios(){
   let need;
   if(S.formato === 'laser'){ ligarDibujos(); const ids = new Set();
@@ -1607,7 +1682,7 @@ async function medirNecesarios(){
   for(const f of need) if(f.handle && !f.modified){ try{ const fl = await f.handle.getFile(); f.file = fl; f.modified = fl.lastModified; f.size = fl.size; }catch(e){} }
   need = need.filter(f => !MEAS[medKey(f)]);
   if(need.length) await medir(need);
-  explotar(); renderAll(); registrarIgsPorCorregir();
+  explotar(); renderAll(); registrarIgsPorCorregir(); publicarMedidasOEE();
 }
 /* liga cada renglón del programa por máquina con su IGS de la carpeta central; un nombre repetido se decide por el modelo */
 function ligarDibujos(){
