@@ -1516,8 +1516,10 @@ function radioDe(a){
   const r = [my != null ? W - my : null, mz != null ? Hh - mz : null].filter(v => v != null && v >= 0 && v < Math.min(W, Hh));
   return r.length ? Math.min(...r) : null;
 }
-/* perfil para agrupar: pared al 0.1 mm y radio al 0.5 mm ("1.2|1.5"); redondo, solo la pared */
-const perfilDe = m => !m ? '' : (m.wall != null ? (Math.round(m.wall*10)/10).toFixed(1) : '?') + '|' + (m.round ? 'R' : m.rad != null ? (Math.round(m.rad*2)/2).toFixed(1) : '?');
+/* perfil para agrupar: pared al 0.1 mm y radio al 0.1 mm ("1.2|1.5"); redondo, solo la pared. El radio iba al 0.5 mm y juntaba en un
+   IGS radios de 2.13 y 1.83 (EST MAMPARA 120X120 desplegado con piezas de 2 x 1 cal 20 de radio 1.83): TubesT reconoció el tubo con
+   unas y tomó las aristas de la otra como corte (MT-20261202-0836-2X1-C20-01, GW2, 2026-12-02) */
+const perfilDe = m => !m ? '' : (m.wall != null ? (Math.round(m.wall*10)/10).toFixed(1) : '?') + '|' + (m.round ? 'R' : m.rad != null ? (Math.round(m.rad*10)/10).toFixed(1) : '?');
 const perfilTxt = p => { const [w, r] = String(p || '').split('|'); return (w && w !== '?' ? 'pared ' + w + ' mm' : '') + (r && r !== '?' && r !== 'R' ? ' · radio ' + r + ' mm' : ''); };
 async function medir(lista){
   let n = 0, i = 0; const tot = lista.length;
