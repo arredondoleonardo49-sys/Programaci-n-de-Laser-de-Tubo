@@ -613,6 +613,12 @@ const IGES = (() => {
     };
     const ends = [endComp(0), endComp(1)];
     const endSet = new Set([...ends[0].comp, ...ends[1].comp]); ends.forEach(e => delete e.comp);
+    // extremo abierto: una ranura o muesca que llega a la punta (sus orillas van a lo largo del tubo y tocan el extremo; no son las
+    // aristas de las esquinas), o un extremo que no es recto ni inglete. Con separación 0 entre piezas, la ranura queda pegada a la
+    // cara de la vecina y TubesT Lite junta las dos en un contorno que recorre la cara completa (laterales 1210/1212/1261 con ranura
+    // de 20 × 35 en la punta, GW1, 2026-12-02). El acomodo deja separación en esos extremos
+    const xsF = polys.flatMap(pl => [pl.p[0][0], pl.p[pl.p.length - 1][0]]), xF = [Math.min(...xsF), Math.max(...xsF)];
+    ends.forEach((e, i) => { e.abierto = (!e.recto && !e.inglete) || polys.some(pl => !lonSet.has(pl) && axial(pl) && [pl.p[0][0], pl.p[pl.p.length - 1][0]].some(x => Math.abs(x - xF[i]) < 0.3)); });
     // barrenos, muescas y cortes intermedios: curvas que no son aristas longitudinales ni del corte de los extremos
     const inner = polys.filter(pl => !lonSet.has(pl) && !endSet.has(pl)).map(pl => { const xs = pl.p.map(q => q[0]), ys = pl.p.map(q => q[1]), zs = pl.p.map(q => q[2]);
       return {pl, x0: Math.min(...xs), x1: Math.max(...xs), y0: Math.min(...ys), y1: Math.max(...ys), z0: Math.min(...zs), z1: Math.max(...zs)}; })
@@ -763,6 +769,12 @@ const OPT = (() => {
   /* cfg: {tramo, chuck, refr, kerf, minRem, modo:'prio'|'max', ventana}
      items: [{uid, tipo, L, prio, ...}]  recortes: [{id, tipo, largo}] */
   function capOf(P, c){ return P - c.chuck - c.refr + c.kerf; }
+  /* extremo abierto (ranura que llega a la punta; it.abre = [izq, der]): entre piezas lleva al menos SEP_ABIERTO mm aunque la separación
+     de la máquina sea menor (GW1 trabaja con 0, corte común). Pegada a la vecina, TubesT Lite juntaba la ranura con la cara de la otra
+     pieza en un contorno de corte a todo lo largo (2026-12-02). Ese lugar se aparta al llenar el tramo */
+  const SEP_ABIERTO = 3;
+  const extra = (p, c) => p && p.abre ? ((p.abre[0] ? 1 : 0) + (p.abre[1] ? 1 : 0))*Math.max(0, SEP_ABIERTO - (c.kerf || 0)) : 0;
+  const ocupa = (p, c) => p.L + c.kerf + extra(p, c);
   function knap(pool, cap){
     // 0/1 de máximo llenado, resolución 0.1 mm
     const S = 10, C = Math.floor(cap*S + 1e-6), n = pool.length;
@@ -788,26 +800,27 @@ const OPT = (() => {
     let pool;
     if(c.modo === 'prio'){
       pool = []; let acc = 0; const lim = Math.max(1, c.ventana || 2)*cap;
-      let corte = null; for(const p of pending){ if(corte !== null && p.prio !== corte) break; pool.push(p); acc += p.L + c.kerf; if(corte === null && acc >= lim && pool.length >= 2) corte = p.prio; }
+      let corte = null; for(const p of pending){ if(corte !== null && p.prio !== corte) break; pool.push(p); acc += ocupa(p, c); if(corte === null && acc >= lim && pool.length >= 2) corte = p.prio; }
     } else pool = pending.slice(0, 600);
-    pool.forEach(p => p._k = c.kerf);
+    pool.forEach(p => p._k = c.kerf + extra(p, c));
     let first = null, cap2 = cap;
-    if(forceFirst && c.modo === 'prio'){ first = pool[0]; if(first.L + c.kerf > cap + 1e-6) return []; cap2 = cap - first.L - c.kerf; pool = pool.slice(1); }
+    if(forceFirst && c.modo === 'prio'){ first = pool[0]; if(first.L + c.kerf > cap + 1e-6) return []; cap2 = cap - ocupa(first, c); pool = pool.slice(1); }
     const sel = knap(pool, cap2);
     return first ? [first].concat(sel) : sel;
   }
   function layout(bar, c){
     // ordena: piezas largas primero (más estables en el chuck), conserva prioridad como desempate; las de stock, al final (en lo que era el sobrante)
     bar.piezas.sort((a, b) => (a.op === 'STOCK') - (b.op === 'STOCK') || b.L - a.L || a.prio - b.prio);
-    let x = c.refr; bar.piezas.forEach((p, i) => { if(i) x += c.kerf; p.x = x; x += p.L; });
+    // entre dos piezas, la separación de la máquina; si alguna de las dos puntas que se tocan es abierta, al menos SEP_ABIERTO
+    let x = c.refr; bar.piezas.forEach((p, i) => { if(i){ const q = bar.piezas[i - 1], ab = (q.abre && q.abre[1]) || (p.abre && p.abre[0]); x += ab ? Math.max(c.kerf, SEP_ABIERTO) : c.kerf; } p.x = x; x += p.L; });
     bar.usado = x; bar.sobra = bar.P - x;            // incluye la zona del chuck
     bar.ch = bar.solo && c.chVal != null ? c.chVal : c.chuck; bar.chExt = bar.solo || !!c.chExt;   // zona sin cortar con que se armó
     const util = bar.sobra - bar.ch - c.refr;        // lo que se podría aprovechar al reutilizarlo
     bar.recorte = util >= c.minRem ? Math.floor(bar.sobra) : 0;
     bar.desecho = bar.P - bar.usado - bar.recorte;
     bar.consumo = bar.P - bar.recorte;
-    const sumW = bar.piezas.reduce((s, p) => s + p.L + c.kerf, 0);
-    bar.piezas.forEach(p => { p.consumo = (p.L + c.kerf)/sumW*bar.consumo; });
+    const sumW = bar.piezas.reduce((s, p) => s + ocupa(p, c), 0);
+    bar.piezas.forEach(p => { p.consumo = ocupa(p, c)/sumW*bar.consumo; });
     bar.aprov = bar.piezas.reduce((s, p) => s + p.L, 0)/bar.consumo;
   }
   function run(items, recortes, c0){
@@ -849,9 +862,9 @@ const OPT = (() => {
       for(let pass = 0; pass < 3; pass++){
         let movio = false;
         for(let i = 0; i < bars.length; i++){
-          const b = bars[i], cap = capOf(b.P, c) - b.piezas.reduce((s, p) => s + p.L + c.kerf, 0);
+          const b = bars[i], cap = capOf(b.P, c) - b.piezas.reduce((s, p) => s + ocupa(p, c), 0);
           if(cap < 1) continue;
-          const cand = []; for(let j = bars.length - 1; j > i; j--) bars[j].piezas.forEach(p => { p._k = c.kerf; p._bar = j; cand.push(p); });
+          const cand = []; for(let j = bars.length - 1; j > i; j--) bars[j].piezas.forEach(p => { p._k = c.kerf + extra(p, c); p._bar = j; cand.push(p); });
           if(!cand.length) break;
           const sel = knap(cand.slice(0, 600), cap); if(!sel.length) continue;
           const ids = new Set(sel.map(p => p.uid));
@@ -866,10 +879,10 @@ const OPT = (() => {
       // piezas que se manejan de stock, del mismo tubular y perfil (c0.stockDe). Un grupo que va con su propio IGS no se combina
       const st = c0.stockDe && !list[0].completo ? c0.stockDe(list[0]) : [];
       if(st.length) bars.forEach(b => { if(b.solo) return;
-        const cap = capOf(b.P, c) - b.piezas.reduce((s, p) => s + p.L + c.kerf, 0); if(cap < 1) return;
+        const cap = capOf(b.P, c) - b.piezas.reduce((s, p) => s + ocupa(p, c), 0); if(cap < 1) return;
         const pool = [];
-        st.forEach(s => { const resto = s.max > 0 ? s.max - (stockUsado[s.sku] || 0) : Infinity, n = Math.min(resto, Math.floor((cap + 1e-6)/(s.L + c.kerf)), 200);
-          for(let i = 0; i < n; i++) pool.push(Object.assign({}, s.item, {uid: 'S' + (stockN++), _k: c.kerf})); });
+        st.forEach(s => { const resto = s.max > 0 ? s.max - (stockUsado[s.sku] || 0) : Infinity, n = Math.min(resto, Math.floor((cap + 1e-6)/ocupa(s.item, c)), 200);
+          for(let i = 0; i < n; i++) pool.push(Object.assign({}, s.item, {uid: 'S' + (stockN++), _k: c.kerf + extra(s.item, c)})); });
         if(!pool.length) return;
         const sel = knap(pool, cap); sel.forEach(p => { stockUsado[p.sku] = (stockUsado[p.sku] || 0) + 1; });
         b.piezas = b.piezas.concat(sel); });
@@ -890,7 +903,7 @@ const OPT = (() => {
     }
     return res;
   }
-  return {run, knap, layout, capOf};
+  return {run, knap, layout, capOf, extra, ocupa};
 })();
 
 
@@ -1090,7 +1103,7 @@ function parsePlanta(name, path, r){
 
 /* ======================= Estado ======================= */
 const S = {ops: [], progFile: '', lib: [], extra: {}, meas: {}, raw: {}, res: null, items: [], fuera: [], db: {programas: [], tramos: [], recortes: []}, libSrc: '', libMsg: ''};
-let MEAS = (() => { try{ const m = JSON.parse(localStorage.getItem('mt-meas') || '{}'); Object.keys(m).forEach(k => { if(!k.startsWith('v8|')) delete m[k]; }); return m; }catch(e){ return {}; } })();   // sin medidas de versiones anteriores
+let MEAS = (() => { try{ const m = JSON.parse(localStorage.getItem('mt-meas') || '{}'); Object.keys(m).forEach(k => { if(!k.startsWith('v9|')) delete m[k]; }); return m; }catch(e){ return {}; } })();   // sin medidas de versiones anteriores
 const saveMeas = () => { try{ localStorage.setItem('mt-meas', JSON.stringify(MEAS)); }catch(e){} };
 
 /* ======================= Backend (Apps Script o local) ======================= */
@@ -1474,7 +1487,7 @@ function vigentes(){
   }
   return {vig, conflictos};
 }
-function medKey(f){ return 'v8|' + f.id + '|' + (f.modified || f.size || ''); }   // v8: aristas largas en las esquinas (2026-11-25); v7: aristas del tubo partidas en tramos (2026-11-25); v6: se mide el cuerpo, sin croquis sueltos, y el eje de los anillos (2026-11-24); v5: radio de las esquinas (2026-11-19); v4: barrenos completos
+function medKey(f){ return 'v9|' + f.id + '|' + (f.modified || f.size || ''); }   // v9: extremo abierto (ranura que llega a la punta, 2026-12-02); v8: aristas largas en las esquinas (2026-11-25); v7: aristas del tubo partidas en tramos (2026-11-25); v6: se mide el cuerpo, sin croquis sueltos, y el eje de los anillos (2026-11-24); v5: radio de las esquinas (2026-11-19); v4: barrenos completos
 const endTxt = e => !e ? '—' : e.recto ? 'Recto' : e.inglete ? `Inglete ${e.angulo}°` : `Especial (${f1(e.prof ?? e.profundidad)} mm)`;
 function evalPieza(f){
   const p = f.p, m = MEAS[medKey(f)];
@@ -1520,6 +1533,8 @@ function radioDe(a){
    IGS radios de 2.13 y 1.83 (EST MAMPARA 120X120 desplegado con piezas de 2 x 1 cal 20 de radio 1.83): TubesT reconoció el tubo con
    unas y tomó las aristas de la otra como corte (MT-20261202-0836-2X1-C20-01, GW2, 2026-12-02) */
 const perfilDe = m => !m ? '' : (m.wall != null ? (Math.round(m.wall*10)/10).toFixed(1) : '?') + '|' + (m.round ? 'R' : m.rad != null ? (Math.round(m.rad*10)/10).toFixed(1) : '?');
+/* extremos abiertos de la pieza ([izq, der]; null si ninguno): ranura o muesca que llega a la punta. El acomodo les deja separación */
+const abreDe = m => m && m.ends && m.ends.some(e => e.abierto) ? m.ends.map(e => !!e.abierto) : null;
 const perfilTxt = p => { const [w, r] = String(p || '').split('|'); return (w && w !== '?' ? 'pared ' + w + ' mm' : '') + (r && r !== '?' && r !== 'R' ? ' · radio ' + r + ' mm' : ''); };
 async function medir(lista){
   let n = 0, i = 0; const tot = lista.length;
@@ -1527,7 +1542,7 @@ async function medir(lista){
     try{ const txt = await textoDe(f); const nom = f.p.med ? [f.p.med.a, f.p.med.b] : null; const a = IGES.inspect(txt, nom, f.p.med && f.p.med.forma);
       const um = IGES.parse(txt).unitFlag, k = um === 1 ? 25.4 : um === 4 ? 1000 : um === 10 ? 10 : 1;
       MEAS[medKey(f)] = a.ok ? {ok: true, len: a.len*k, secA: a.secA*k, secB: a.secB*k, combinable: a.combinable, unsup: a.unsup, units: a.units, k,
-        wall: a.wall != null ? +(a.wall*k).toFixed(2) : null, rad: (r => r != null ? +(r*k).toFixed(2) : null)(radioDe(a)), ends: a.ends.map(e => ({recto: e.recto, inglete: !!e.inglete, angulo: e.angulo, prof: +(e.profundidad*k).toFixed(1)})), nFeat: a.feats.length, round: !!a.round, croquis: a.croquis || 0} : {error: a.error};
+        wall: a.wall != null ? +(a.wall*k).toFixed(2) : null, rad: (r => r != null ? +(r*k).toFixed(2) : null)(radioDe(a)), ends: a.ends.map(e => ({recto: e.recto, inglete: !!e.inglete, angulo: e.angulo, prof: +(e.profundidad*k).toFixed(1), abierto: !!e.abierto})), nFeat: a.feats.length, round: !!a.round, croquis: a.croquis || 0} : {error: a.error};
     }catch(e){ MEAS[medKey(f)] = {error: 'No se pudo leer: ' + e.message}; }
     n++; S.libMsg = `Leyendo IGS ${n}/${tot}…`; if(n % 3 === 0 || n === tot) renderLib(); } };
   await Promise.all([worker(), worker(), worker(), worker()]);
@@ -2170,7 +2185,7 @@ function explotarLaser(){
     // el tubo con unas y toma las aristas de las otras como trayectoria de corte (Leonardo, 2026-11-19)
     const perfil = perfilDe(m);
     for(let i = 0; i < corridas; i++) S.items.push({uid: uid++, tipo: t.key, tipoLabel: t.label, tipoCorto: t.corto, L: m.len, prio: o.idx, op: o.op, ruta: o.ruta, pieza: sm ? f.p.pieza : o.dibujo, fileId: f.id,
-      med, cal, pzs, completo, validado: esMult, solo: cb === 'solo', perfil, maquina: o.maquina, grupo: o.maquina + '|' + t.key + (completo ? '|' + f.id : '') + '|' + perfil, ...(sm ? {deMultiple: o.dibujo} : {})});
+      med, cal, pzs, completo, validado: esMult, solo: cb === 'solo', perfil, abre: abreDe(m), maquina: o.maquina, grupo: o.maquina + '|' + t.key + (completo ? '|' + f.id : '') + '|' + perfil, ...(sm ? {deMultiple: o.dibujo} : {})});
   });
   avisosEspesor();
 }
@@ -2227,7 +2242,7 @@ function stockPara(cands, it0){
   if(!it0 || !it0.med || it0.completo) return [];
   return cands.filter(s => s.cal && String(it0.cal) === String(s.cal) && Math.abs(s.m.secA - it0.med.b) <= CFG.tolSeccion && Math.abs(s.m.secB - it0.med.a) <= CFG.tolSeccion && s.perfil === it0.perfil)
     .map(s => ({sku: s.sku, L: s.L, max: +s.max || 0, item: {tipo: it0.tipo, tipoLabel: it0.tipoLabel, tipoCorto: it0.tipoCorto, L: s.L, prio: 1e9, op: OP_STOCK, ruta: 'SKU ' + s.sku, pieza: s.desc || s.f.p.pieza, fileId: s.f.id,
-      med: it0.med, cal: it0.cal, pzs: 1, completo: false, perfil: s.perfil, maquina: it0.maquina, grupo: it0.grupo, sku: s.sku}}));
+      med: it0.med, cal: it0.cal, pzs: 1, completo: false, perfil: s.perfil, abre: abreDe(s.m), maquina: it0.maquina, grupo: it0.grupo, sku: s.sku}}));
 }
 /* ======================= Juntar tramos arrastrando (Leonardo, 2026-11-26) =======================
    En Múltiples de corte (antes de aprobar) un tramo se arrastra sobre otro del mismo tubular y máquina. Si sus piezas caben en el
@@ -2241,21 +2256,24 @@ function itemDeGrupo(G){
   return {tipo: G.tipo, tipoLabel: G.label, tipoCorto: G.corto, med: t ? t.med : m ? {a: +m[1], b: +m[2]} : null, cal: t ? t.cal : m ? m[3] : '', perfil: G.perfil || '', maquina: G.maquina, grupo: G.grupo, completo: !!G.completo};
 }
 const reales = b => b.piezas.filter(p => !esStock(p));
+/* un borrador que llega del servidor no trae los extremos abiertos: se toman de la medición de su IGS */
+function conAbre(B){ (B && B.piezas || []).forEach(p => { if(p.abre !== undefined) return; const f = S.lib.find(x => x.id === p.fileId); p.abre = abreDe(f && MEAS[medKey(f)]); }); }
 function evalUnion(a, b){
   const s = refTramo(a), d = refTramo(b);
   if(!s.B || !d.B) return {base: false, msg: 'No encontré el tramo'};
+  conAbre(s.B); conAbre(d.B);
   if(s.G.completo || d.G.completo) return {base: false, msg: 'Uno de los dos va con su propio IGS (dibujo completo): no se junta con otros'};
   if(s.B.solo || d.B.solo) return {base: false, msg: 'Uno de los dos es una pieza larga que va sola en su tramo'};
   if((s.G.maquina || '') !== (d.G.maquina || '')) return {base: false, msg: `Son de máquinas distintas (${s.G.maquina || '—'} y ${d.G.maquina || '—'})`};
   if(s.G.tipo !== d.G.tipo) return {base: false, msg: `Tubular distinto: ${s.G.label} y ${d.G.label}`};
-  const c = paramsDe(d.G), cap = OPT.capOf(d.B.P, c), need = reales(s.B).concat(reales(d.B)).reduce((t, p) => t + p.L + c.kerf, 0), faltan = need - cap;
+  const c = paramsDe(d.G), cap = OPT.capOf(d.B.P, c), need = reales(s.B).concat(reales(d.B)).reduce((t, p) => t + OPT.ocupa(p, c), 0), faltan = need - cap;
   const perfilDistinto = (s.G.perfil || '') !== (d.G.perfil || '');
   return {base: true, ok: faltan <= 1e-6, faltan, perfilDistinto, c, s, d,
     msg: faltan <= 1e-6 ? `Cabe: ${f0(need - c.kerf)} de ${f0(cap - c.kerf)} mm útiles${perfilDistinto ? ' · perfil dibujado distinto' : ''}` : `No cabe: faltan ${f0(faltan)} mm. Se quedan igual y se rellenan los sobrantes con piezas de stock`};
 }
 /* acomoda de nuevo el tramo y su recorte (ID nuevo si antes no tenía) */
 function reacomodar(G, B){
-  OPT.layout(B, paramsDe(G));
+  conAbre(B); OPT.layout(B, paramsDe(G));
   if(!B.recorte) B.recorteNuevo = '';
   else if(!B.recorteNuevo){ const m = String(B.id).match(/-(\d+)$/); B.recorteNuevo = 'R' + (G.corto || '') + '-' + Date.now().toString(36).slice(-4).toUpperCase() + (m ? m[1] : ''); }
 }
@@ -2270,9 +2288,9 @@ async function rellenarConStock(G, bars){
   const st = stockPara(await candidatosStock(), itemDeGrupo(G)); if(!st.length) return 0;
   const c = paramsDe(G), usados = sku => S.res.grupos.reduce((n, g) => n + g.bars.reduce((m, b) => m + b.piezas.filter(p => esStock(p) && (p.sku === sku || p.ruta === 'SKU ' + sku)).length, 0), 0);
   let n = 0, k = 0;
-  bars.forEach(b => { if(b.solo) return; const cap = OPT.capOf(b.P, c) - b.piezas.reduce((s, p) => s + p.L + c.kerf, 0); if(cap < 1) return;
-    const pool = []; st.forEach(s => { const resto = s.max > 0 ? s.max - usados(s.sku) : Infinity, m = Math.min(resto, Math.floor((cap + 1e-6)/(s.L + c.kerf)), 200);
-      for(let i = 0; i < m; i++) pool.push(Object.assign({}, s.item, {uid: 'S' + Date.now().toString(36) + '-' + (k++), _k: c.kerf})); });
+  bars.forEach(b => { if(b.solo) return; conAbre(b); const cap = OPT.capOf(b.P, c) - b.piezas.reduce((s, p) => s + OPT.ocupa(p, c), 0); if(cap < 1) return;
+    const pool = []; st.forEach(s => { const resto = s.max > 0 ? s.max - usados(s.sku) : Infinity, m = Math.min(resto, Math.floor((cap + 1e-6)/OPT.ocupa(s.item, c)), 200);
+      for(let i = 0; i < m; i++) pool.push(Object.assign({}, s.item, {uid: 'S' + Date.now().toString(36) + '-' + (k++), _k: c.kerf + OPT.extra(s.item, c)})); });
     const sel = OPT.knap(pool, cap); sel.forEach(p => { delete p._k; b.piezas.push(p); }); n += sel.length; });
   return n;
 }
