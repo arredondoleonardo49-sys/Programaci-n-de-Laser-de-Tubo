@@ -138,6 +138,15 @@ details.card>summary>.dts{flex-basis:100%;margin:2px 0 0 18px}
 .veces.uno{background:transparent;border-color:var(--border);color:var(--text2);font-weight:500}.veces.uno b{font-size:14px;font-weight:500}
 .bmini{font-size:12px;color:var(--text2);white-space:nowrap}.bmini b{font-family:var(--mono);font-weight:500}.bmini b.ok{color:var(--green)}.bmini b.wa{color:var(--amber)}.bmini b.er{color:var(--red)}.bmini .rec{color:var(--green)}.bmini .stk{color:var(--blue);font-weight:600}
 .bleg{display:flex;flex-wrap:wrap;gap:4px 16px;font-size:12px;margin:5px 0 0;color:var(--text2)}.bleg i{display:inline-block;width:11px;height:11px;border-radius:3px;margin-right:5px;vertical-align:-1px;border:1px solid rgba(0,0,0,.35)}.bleg b{color:var(--text);font-weight:500}.bleg .op{font-family:var(--mono);color:var(--blue)}
+.lbtn{display:inline-block;font-size:13px;font-weight:500;color:var(--text);background:var(--bg3);border:1px solid var(--border);border-radius:var(--radius);padding:6px 10px;text-decoration:none;cursor:pointer;white-space:nowrap;line-height:1.35}.lbtn:hover{border-color:var(--blue)}
+.espdd{position:relative;display:inline-block}.espdd>summary{list-style:none}.espdd>summary::-webkit-details-marker{display:none}
+.espmenu{position:absolute;right:0;top:calc(100% + 4px);z-index:30;background:var(--bg2);border:1px solid var(--border);border-radius:var(--radius);padding:6px;display:flex;flex-direction:column;gap:2px;min-width:220px;box-shadow:0 8px 24px rgba(0,0,0,.35)}
+.espmenu .lbtn{border:none;background:transparent;padding:6px 8px}.espmenu .lbtn:hover{background:var(--bg3)}
+td a.espc{color:inherit;text-decoration:none;border-bottom:1px dotted var(--text2)}td a.espc:hover{color:var(--blue);border-color:var(--blue)}
+button.comon{border-color:var(--amber);color:var(--amber)}
+.compan{margin:6px 0 2px;padding:8px 10px;border:1px solid var(--border);border-radius:var(--radius);background:var(--bg3);font-size:13px}
+.comit{display:flex;gap:8px;align-items:baseline;padding:3px 0;border-bottom:1px dashed var(--border)}.comit:last-of-type{border-bottom:none}.comit .comwho{font-size:11.5px;color:var(--text2);white-space:nowrap}.comit .comtx{flex:1;white-space:pre-wrap;word-break:break-word}
+.comit button{padding:0 6px;font-size:11px;line-height:18px}.compan .row{margin-top:6px}
 :is(.main,.modal) td .mut.sm,:is(.main,.modal) td>.mut{color:var(--text2)}
 .vlight{background:#f4f4f1;border-radius:var(--radius);border:1px solid var(--border)}
 .toast{position:fixed;bottom:18px;left:50%;transform:translateX(-50%);z-index:60;padding:10px 16px;border-radius:var(--radius-lg);box-shadow:0 8px 28px rgba(0,0,0,.45);display:none;font-size:13px;border:1px solid var(--border);background:var(--bg3);color:var(--text);max-width:min(640px,calc(100vw - 32px))}
@@ -826,8 +835,14 @@ const OPT = (() => {
     return first ? [first].concat(sel) : sel;
   }
   function layout(bar, c){
-    // ordena: piezas largas primero (más estables en el chuck), conserva prioridad como desempate; las de stock, al final (en lo que era el sobrante)
-    bar.piezas.sort((a, b) => (a.op === 'STOCK') - (b.op === 'STOCK') || b.L - a.L || a.prio - b.prio);
+    // orden en el tramo (Leonardo, 2026-12-04: que al sacar las piezas se identifique cuáles son de cada OP): las piezas de una misma
+    // OP van juntas, primero la OP que va antes en el programa (prioridad: hora de inicio y renglón); dentro de la OP, las del mismo
+    // dibujo juntas y los dibujos largos primero (más estables en el chuck). Las de stock, al final (en lo que era el sobrante).
+    // Antes se ordenaba solo por largo y una OP podía quedar partida entre las piezas de otra
+    const kOP = p => String(p.op || ''), kDib = p => kOP(p) + '|' + (p.pieza || ''), pOP = {}, lDib = {};
+    bar.piezas.forEach(p => { const o = kOP(p), d = kDib(p), pr = +p.prio || 0; pOP[o] = Math.min(o in pOP ? pOP[o] : Infinity, pr); lDib[d] = Math.max(lDib[d] || 0, +p.L || 0); });
+    bar.piezas.sort((a, b) => (a.op === 'STOCK') - (b.op === 'STOCK') || pOP[kOP(a)] - pOP[kOP(b)] || kOP(a).localeCompare(kOP(b))
+      || lDib[kDib(b)] - lDib[kDib(a)] || String(a.pieza || '').localeCompare(String(b.pieza || '')) || b.L - a.L || (+a.prio || 0) - (+b.prio || 0));
     // entre dos piezas, la separación de la máquina; si alguna de las dos puntas que se tocan es abierta, al menos SEP_ABIERTO
     let x = c.refr; bar.piezas.forEach((p, i) => { if(i){ const q = bar.piezas[i - 1], ab = (q.abre && q.abre[1]) || (p.abre && p.abre[0]); x += ab ? Math.max(c.kerf, SEP_ABIERTO) : c.kerf; } p.x = x; x += p.L; });
     bar.usado = x; bar.sobra = bar.P - x;            // incluye la zona del chuck
@@ -1151,11 +1166,11 @@ const API = {
     S.authErr = false; return d;
   },
   async cargar(){
-    if(!this.on()){ try{ S.db = JSON.parse(localStorage.getItem('mt-db') || 'null') || {programas: [], tramos: [], recortes: []}; }catch(e){} leerCarasA(); return; }
+    if(!this.on()){ try{ S.db = JSON.parse(localStorage.getItem('mt-db') || 'null') || {programas: [], tramos: [], recortes: []}; }catch(e){} leerCarasA(); leerComentarios(); return; }
     const d = await this.jsonp({action: 'estado'});
     S.db = {programas: d.programas || [], tramos: (d.tramos || []).map(t => Object.assign(t, {piezas: typeof t.piezas === 'string' ? JSON.parse(t.piezas || '[]') : t.piezas})), recortes: d.recortes || []};
     S.db.recortes.forEach(r => r.largo = +r.largo);
-    leerCarasA(); leerBorradorComp(); aplicarCfgCompartida(); completarProgramador();
+    leerCarasA(); leerBorradorComp(); leerComentarios(); aplicarCfgCompartida(); completarProgramador();
   },
   /* upsert de filas por id; ts '__NOW__' lo pone el servidor. Con Apps Script, cada bloque se aplica aquí solo si el servidor lo confirmó */
   async upsert(tabla, filas){
@@ -1188,6 +1203,7 @@ const CFG_COMP_ID = 'CFG-COMPARTIDA', CFG_COMP_CAMPOS = ['caraARegla', 'programa
    y cada tubular con extensión). Cada pantalla relee el servidor cada minuto y adopta lo nuevo; se ve quién y cuándo lo cambió. */
 const CFG_V2_ID = 'CFG-COMPARTIDA-2';
 const CARAS_ID = 'CARAS-A';   // renglón especial con la cara A de cada pieza (ver «Costura y cara A»)
+const COM_ID = 'COMENT-', COM_MAX = 45000, COM_TXT_MAX = 300;   // renglón especial por programa con los comentarios de sus múltiples (ver «Comentarios»)
 const copia = v => v === undefined ? undefined : JSON.parse(JSON.stringify(v));
 const paqueteObj = () => { const cfg = {}; CFG_COMP_CAMPOS.forEach(k => { if(k in CFG && CFG[k] !== undefined) cfg[k] = copia(CFG[k]); }); return {cfg, suelta: copia(SUELTA), pzm: copia(PZM), elec: copia(ELEC)}; };
 const firmaPaq = p => JSON.stringify({cfg: p.cfg || {}, suelta: p.suelta || {}, pzm: p.pzm || {}, elec: p.elec || {}});
@@ -1239,7 +1255,7 @@ async function compartirCfg(primera, forzar){
   }catch(e){ toast('No se pudo compartir la configuración: ' + e.message + '. Se vuelve a intentar al rato.', 'er'); }
   S.cfgSubiendo = false;
 }
-const esEspecial = p => p.id === CFG_COMP_ID || p.id === CFG_V2_ID || p.id === CARAS_ID || String(p.id).startsWith(BORR_ID + '-');
+const esEspecial = p => p.id === CFG_COMP_ID || p.id === CFG_V2_ID || p.id === CARAS_ID || String(p.id).startsWith(BORR_ID + '-') || String(p.id).startsWith(COM_ID);
 const quitarCfgDeProgramas = () => { S.db.programas = (S.db.programas || []).filter(p => !esEspecial(p)); };
 /* al leer el servidor: este equipo adopta la configuración compartida; si tiene cambios sin subir, se mezclan y se suben */
 function aplicarCfgCompartida(){
@@ -1324,15 +1340,23 @@ function seguirBorrador(){
 /* cada minuto, con la pestaña a la vista, Líder e Ingeniería releen el servidor para ver el borrador o la aprobación del otro */
 // también el avance en piso de cada tramo: Múltiples de corte muestra lo que van cortando GW1 y GW2 (2026-11-20)
 const firmaServidor = () => (S.borrComp ? S.borrComp.sello : '') + '|' + (S.cfgCompJSON || '').length + ':' + (S.cfgCompTs || '') + '|' + (S.db.programas || []).map(p => p.id + ':' + p.estado).join(',')
-  + '|' + (S.db.tramos || []).map(t => (t.estado || '').charAt(0) + (t.inicio || '') + (t.fin || '')).join(',');
+  + '|' + (S.db.tramos || []).map(t => (t.estado || '').charAt(0) + (t.inicio || '') + (t.fin || '')).join(',') + '|' + JSON.stringify(S.coment || {});
 setInterval(async () => {
   try{ if(document.hidden || !API.on() || !S.cuenta || esOperador() || S.generando) return; }catch(e){ return; }
   const antes = firmaServidor();
   try{ await API.cargar(); }catch(e){ return; }
   seguirBorrador(); if(!S.res) elegirResPorOmision();
   if(S.res && S.res.aprobado && firmaServidor() !== antes) S.res = resDeGuardado(S.res.id) || S.res;
-  if(firmaServidor() !== antes) renderAll();
+  if(firmaServidor() !== antes && !comEscribiendo()) renderAll();
 }, 60000);
+/* el operador también ve los comentarios nuevos de su múltiple (2026-12-04): cada 90 s, con la pestaña a la vista, relee el servidor y
+   vuelve a pintar solo si llegó o se borró un comentario (nunca mientras escribe uno) */
+setInterval(async () => {
+  try{ if(document.hidden || !API.on() || !S.cuenta || !esOperador() || comEscribiendo()) return; }catch(e){ return; }
+  const antes = JSON.stringify(S.coment || {});
+  try{ await API.cargar(); }catch(e){ return; }
+  if(JSON.stringify(S.coment || {}) !== antes && !comEscribiendo()) renderAll();
+}, 90000);
 
 /* ======================= Programa de producción ======================= */
 function leerPrograma(buf, name){
@@ -2726,6 +2750,128 @@ const volteadaTip = p => p && p.inv && !esOperador() ? ' · ' + TXT_VOLTEADA : '
 const ambosDe = bar => [...new Set(bar.piezas.filter(p => !p.completo && riesgoAmbos((GEO_R.get(p.fileId) || {}).r)).map(p => p.pieza))];
 function chipSecuencia(bar){ const am = esCompleto(bar) ? [] : ambosDe(bar);
   return (am.length ? ` <span class="bmini" style="color:var(--red);font-weight:600" title="${esc(am.join(', '))}: tiene barrenos, ventanas o ranuras dentro del corte de sus dos extremos y voltearla no ayuda. Revisa en TubesT que los corte antes de soltar la pieza">⚠ Revisa la secuencia en TubesT</span>` : ''); }
+/* ======================= Especificación del modelo (Leonardo, 2026-12-04) =======================
+   En cada múltiple, «📄 Esp.» abre la especificación del modelo (o del folio, en especiales) en ingenieria.lineaitalia.net, para que el
+   operador revise la pieza antes de cortar. El índice (modelo o folio → PDF) es el mismo del OEE (assets/especificaciones.js, generado
+   por generar-especificaciones.ps1 en Programa-Troqueles\herramientas): se lee de la página del OEE para no duplicarlo. especInfo es la
+   misma búsqueda del OEE: folio primero; luego el modelo con su base, mampara, prefijo de color, rango o nombre largo */
+const ESPEC_SRC = 'https://arredondoleonardo49-sys.github.io/OEE-Mantto-MAQUINARIA-CT.-Aceros/assets/especificaciones.js';
+function especInfo(mod, parte, ruta){
+  const E = window.ESPECIFICACIONES; if(!E || !E.m || !E.f) return null;
+  if(!E._x){ E._x = {}; const ali = (a, k) => { if(a && !E.m[a] && !E._x[a]) E._x[a] = k; };
+    Object.keys(E.m).forEach(k => {
+      const rg = k.match(/^(\d{3,5})-(\d{3,5})$/); if(rg && +rg[2] > +rg[1] && +rg[2] - +rg[1] <= 50) for(let n = +rg[1]; n <= +rg[2]; n++) ali(String(n), k);
+      const sp = k.match(/^(\S+)\s/); if(sp) ali(sp[1], k);
+      if(/\s/.test(k)) ali(k.replace(/\s+/g, ''), k);
+      const lg = k.match(/^([A-Z]{0,3}\d{3,5}(?:-\d)?[A-Z]{0,3})-+\s*[A-Z]{3,}/); if(lg) ali(lg[1], k); }); }
+  const pref = (String(mod == null ? '' : mod).toUpperCase().replace(/^#+/, '').match(/^([A-Z]{1,3})-/) || [])[1] || '';
+  const busca = v => {
+    const M = String(v == null ? '' : v).toUpperCase().replace(/^#+/, '').replace(/\s+/g, ''); if(!M) return null;
+    const fm = M.match(/^F[A-Z]?-?(\d{3,5})(?:-([A-Z])\b)?/);
+    if(fm){ const k = (fm[2] && E.f['F' + fm[1] + '-' + fm[2]]) ? 'F' + fm[1] + '-' + fm[2] : 'F' + fm[1]; if(E.f[k]) return {tipo: 'folio', clave: k, path: E.f[k]}; }
+    const sl = M.match(/^([A-Z0-9]+)\/([A-Z0-9]+)(-.+)$/);
+    if(sl){ const vs = [sl[1] + sl[3], sl[2] + sl[3]]; if(pref === sl[2]) vs.reverse(); for(const x of vs){ const r = busca(x); if(r) return r; } }
+    const base = M.replace(/-[A-Z0-9]$/, ''), c = [M, base];
+    const mp = base.match(/^([A-Z]{2,3})-[A-Z]?(\d{4,6})/); if(mp) c.push(mp[1] + '-' + mp[2]);
+    const lt = M.match(/^[A-Z]{0,3}(\d{3,5})-([A-Z])$/); if(lt) c.push(lt[1] + lt[2]);
+    if(/-\d[A-Z]$/.test(M)) c.push(M.replace(/(-\d)[A-Z]$/, '$1'));
+    const wn = M.match(/^[A-Z]{3,}-(\d{3,5}[A-Z]?)$/); if(wn) c.push(wn[1]);
+    const nm = base.match(/^[A-Z_]{0,4}?(\d{3,5}(?:[A-Z]{1,2})?(?:-\d)?)$/); if(nm){ c.push(nm[1]); c.push(nm[1].replace(/[A-Z]+$/, '')); }
+    for(let i = 1; i <= 4; i++) if(base.length > i + 3 && /^[A-Z]+$/.test(base.slice(0, i)) && /^[A-Z]{3}/.test(base.slice(i))) c.push(base.slice(i));
+    for(const k of c) if(k && E.m[k]) return {tipo: 'modelo', clave: k, path: E.m[k]};
+    for(const k of c) if(k && E._x[k]) return {tipo: 'modelo', clave: E._x[k], path: E.m[E._x[k]]};
+    return null;
+  };
+  const M = String(mod == null ? '' : mod).trim();
+  let r = /^#?F[A-Z]?-?\d{3,5}/i.test(M) ? busca(M) : null;
+  if(!r && ruta) r = busca(ruta);
+  if(!r && !/^\d{6,}$/.test(M)) r = busca(M);
+  if(!r && parte && (/^\d{6,}$/.test(M) || !M)){
+    const P = String(parte).toUpperCase(), cs = [];
+    for(const m of P.matchAll(/\(([^)]+)\)/g)) cs.push(m[1].trim());
+    for(const m of P.matchAll(/\b[A-Z]{0,4}\d{3,5}[A-Z]{0,2}(?:-[A-Z0-9])?\b/g)) cs.push(m[0]);
+    for(const k of cs){ r = busca(k); if(r) break; }
+  }
+  return r;
+}
+/* el PDF se abre en el navegador: /files/<ruta del archivo en base64> (sin descargarlo ni iniciar sesión) */
+function especUrl(path){ const E = window.ESPECIFICACIONES; return ((E && E.base) || 'https://ingenieria.lineaitalia.net/files/') + encodeURIComponent(btoa(unescape(encodeURIComponent(path)))); }
+const nomEsp = r => r.tipo === 'folio' ? 'folio ' + r.clave.replace(/^F/, 'F-') : 'modelo ' + r.clave;
+/* modelos del múltiple (sin las piezas de stock), cada uno con su especificación; los que no están en el índice no llevan enlace */
+function espHtml(bars){
+  if(!window.ESPECIFICACIONES) return '';
+  const vistos = new Map();
+  (bars || []).forEach(b => b.piezas.forEach(p => { if(esStock(p) || !p.ruta) return; const r = especInfo(p.ruta, '', ''); if(r && !vistos.has(r.path)) vistos.set(r.path, {ruta: p.ruta, r}); }));
+  const es = [...vistos.values()]; if(!es.length) return '';
+  const a = (e, txt) => `<a class="lbtn" href="${esc(especUrl(e.r.path))}" target="_blank" rel="noopener" title="Abrir la especificación del ${esc(nomEsp(e.r))} (ingenieria.lineaitalia.net) para revisar la pieza antes de cortar">${txt}</a>`;
+  if(es.length === 1) return a(es[0], '📄 Esp.');
+  return `<details class="espdd"><summary class="lbtn" title="Especificaciones de los modelos de este múltiple">📄 Esp. (${es.length})</summary><div class="espmenu">${es.map(e => a(e, '📄 ' + esc(e.ruta) + ' <span class="mut sm">· ' + esc(nomEsp(e.r)) + '</span>')).join('')}</div></details>`;
+}
+/* en la tabla del visor, el modelo de cada pieza abre su especificación */
+function espCelda(ruta){ const r = window.ESPECIFICACIONES && ruta ? especInfo(ruta, '', '') : null; if(!r) return esc(ruta || '');
+  return `<a class="espc" href="${esc(especUrl(r.path))}" target="_blank" rel="noopener" onclick="event.stopPropagation()" title="Abrir la especificación del ${esc(nomEsp(r))} (ingenieria.lineaitalia.net)">${esc(ruta)} 📄</a>`; }
+
+/* ======================= Comentarios de cada múltiple (Leonardo, 2026-12-04) =======================
+   Cualquiera con sesión (operador, líder, ingeniero) deja notas en un múltiple del programa aprobado y se ven en todos los equipos.
+   Se guardan en un renglón especial por programa (COMENT-<programa>) de la hoja de programas, como las caras A: no hace falta cambiar
+   el Apps Script. Antes de escribir se relee el servidor y solo se agrega o quita esa nota (dos equipos no se pisan). En un grupo de
+   tramos iguales («Tramos 01, 02 y 03») se ven juntas las notas de todos y la nueva se guarda en el primero. Borra su autor o un
+   programador */
+const comId = pid => COM_ID + pid;
+function leerComentarios(){
+  if(!API.on()){ S.coment = leerJSON('mt-coment', {}) || {}; return; }
+  const out = {}; (S.db.programas || []).filter(p => String(p.id).startsWith(COM_ID)).forEach(p => { try{ out[String(p.id).slice(COM_ID.length)] = JSON.parse(String(p.resumen || '{}')).c || {}; }catch(e){} });
+  S.coment = out;
+}
+const comentDe = (pid, ids) => { const m = (S.coment || {})[pid] || {}; return (ids || []).flatMap(id => (m[id] || []).map(c => Object.assign({tramo: id}, c))).sort((a, b) => (+a.t || 0) - (+b.t || 0)); };
+/* fn(lista del tramo) → lista nueva; se aplica sobre lo que hay en el servidor en ese momento */
+async function cambiarComentarios(pid, tramoId, fn){
+  if(!API.on()){ const all = leerJSON('mt-coment', {}) || {}, m = all[pid] = all[pid] || {}; m[tramoId] = fn(m[tramoId] || []); if(!m[tramoId].length) delete m[tramoId];
+    try{ localStorage.setItem('mt-coment', JSON.stringify(all)); }catch(e){ throw new Error('no se pudo guardar en el navegador'); } S.coment = all; return; }
+  const d = await API.jsonp({action: 'estado'}), row = (d.programas || []).find(p => p.id === comId(pid)); let srv = {};
+  try{ srv = row ? JSON.parse(String(row.resumen || '{}')) : {}; }catch(e){}
+  const c = srv.c || {}; c[tramoId] = fn(c[tramoId] || []); if(!c[tramoId].length) delete c[tramoId];
+  const txt = JSON.stringify({v: 1, c}); if(txt.length > COM_MAX) throw new Error('ya no caben más comentarios en este programa');
+  await API.upsert('programas', [{id: comId(pid), fecha: '__NOW__', archivo: 'No borrar: comentarios de los múltiples (Láser Tubo)', estado: 'Configuración', resumen: txt}]);
+  S.coment = Object.assign({}, S.coment, {[pid]: c}); quitarCfgDeProgramas();
+}
+const comKey = (R, x) => R.id + '|' + x.ids.join(',');
+const comAbiertos = () => S.comAb || (S.comAb = new Set());
+const fechaCom = t => { const d = new Date(+t || 0); return d.toLocaleDateString('es-MX', {day: '2-digit', month: 'short'}) + ' ' + d.toLocaleTimeString('es-MX', {hour: '2-digit', minute: '2-digit'}); };
+const puedeBorrarCom = c => !!S.cuenta && ((c.uid && c.uid === S.cuenta.id) || esProgramador());
+/* botón 💬 del múltiple: gris sin notas; con notas, en ámbar y con cuántas son, para que el operador las vea */
+function comBtn(R, x){
+  if(!R || !R.aprobado || !R.id) return '';
+  const n = comentDe(R.id, x.ids).length;
+  return `<button data-com="${esc(comKey(R, x))}" class="${n ? 'comon' : ''}" title="${n ? n + (n === 1 ? ' comentario' : ' comentarios') + ' de este múltiple: ábrelo para leerlos o agregar otro' : 'Agregar un comentario a este múltiple (lo ven todos los equipos)'}">💬${n ? ' ' + n : ''}</button>`;
+}
+function comPanel(R, x){
+  if(!R || !R.aprobado || !R.id) return ''; const k = comKey(R, x); if(!comAbiertos().has(k)) return '';
+  const lista = comentDe(R.id, x.ids);
+  return `<div class="compan">${lista.map(c => `<div class="comit"><span class="comwho">${esc(c.u || '—')}${c.maq ? ' · ' + esc(c.maq) : ''} · ${esc(fechaCom(c.t))}${x.ids.length > 1 ? ' · tramo ' + esc(String(c.tramo).split('-').pop()) : ''}</span><span class="comtx">${esc(c.txt)}</span>${puedeBorrarCom(c) ? `<button data-comdel="${esc(R.id + '|' + c.tramo + '|' + c.id)}" title="Borrar este comentario (en todos los equipos)">✕</button>` : ''}</div>`).join('') || '<div class="mut sm">Sin comentarios todavía.</div>'}
+    <div class="row"><input class="comtxt" data-comtxt="${esc(k)}" maxlength="${COM_TXT_MAX}" placeholder="Escribe un comentario para este múltiple" style="flex:1;min-width:220px"><button class="pri" data-comadd="${esc(k)}">Agregar</button></div></div>`;
+}
+/* alguien escribe un comentario: la pantalla no se vuelve a pintar sola (se perdería lo escrito) */
+const comEscribiendo = () => [...document.querySelectorAll('.comtxt')].some(i => i.value.trim() || i === document.activeElement);
+function bindComentarios(el, repintar){
+  const campo = k => [...el.querySelectorAll('.comtxt')].find(i => i.dataset.comtxt === k);
+  el.querySelectorAll('[data-com]').forEach(b => b.onclick = () => { const k = b.dataset.com, A = comAbiertos(); if(A.has(k)) A.delete(k); else A.add(k); repintar();
+    if(A.has(k)) setTimeout(() => { const i = [...document.querySelectorAll('.comtxt')].find(i => i.dataset.comtxt === k); if(i) i.focus(); }, 0); });
+  const agregar = async k => {
+    const i = campo(k), txt = (i ? i.value : '').trim().slice(0, COM_TXT_MAX); if(!txt) return;
+    const p = k.indexOf('|'), pid = k.slice(0, p), ids = k.slice(p + 1).split(','), c = S.cuenta || {};
+    const nota = {id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6), t: Date.now(), u: c.nombre || 'Usuario', uid: c.id || '', rol: c.rol || '', maq: c.operador ? (c.maq || maqOperador()) : '', txt};
+    const bt = [...el.querySelectorAll('[data-comadd]')].find(b => b.dataset.comadd === k); if(bt) bt.disabled = true;
+    try{ await cambiarComentarios(pid, ids[0], l => l.concat([nota])); }
+    catch(e){ toast('No se guardó el comentario: ' + e.message, 'er'); if(bt) bt.disabled = false; return; }
+    if(i) i.value = ''; toast('Comentario guardado: lo ven todos los equipos', 'ok'); repintar(); };
+  el.querySelectorAll('[data-comadd]').forEach(b => b.onclick = () => agregar(b.dataset.comadd));
+  el.querySelectorAll('.comtxt').forEach(i => i.onkeydown = e => { if(e.key === 'Enter'){ e.preventDefault(); agregar(i.dataset.comtxt); } });
+  el.querySelectorAll('[data-comdel]').forEach(b => b.onclick = async () => { const [pid, tramo, id] = b.dataset.comdel.split('|');
+    if(!confirm('¿Borrar este comentario? Se borra en todos los equipos.')) return;
+    try{ await cambiarComentarios(pid, tramo, l => l.filter(c => c.id !== id)); }catch(e){ toast('No se borró el comentario: ' + e.message, 'er'); return; }
+    repintar(); });
+}
 /* tramos armados antes del 2026-12-03 (sin el volteo) o con un IGS que cambió: antes de verlos o bajar su IGS, cada pieza queda volteada
    según su geometría (invDe), en el mismo lugar del tramo. Se guarda como el giro (en el servidor si el programa está aprobado) */
 async function asegurarVolteo(bars){
@@ -2857,7 +3003,7 @@ function dibujarVisorTramo(){
   <div class="row sm" style="margin:8px 0 0;gap:6px 16px;color:var(--text2)"><span><b style="color:#d0341c">━</b> barrenos y cortes</span><span><b style="color:#1a5fb4">━</b> corte de los extremos</span><span><b style="color:#5f5e5a">▨</b> ${nomZona(zb)}</span><span><b style="color:#7aa83f">▨</b> recorte</span>${en3D ? '<span><b style="color:#2ea043">▨</b> cara A</span><span><b style="color:#c47a12">▨</b> cara de costura</span><span><b style="color:#d0341c">┅</b> costura del lote</span>' : ''}
     <span style="flex:1"></span><span class="mut">${en3D ? 'Arrastrar = girar la vista · Shift o clic derecho = mover · rueda = zoom · ◀ ▶ o clic en la tabla = pieza por pieza · ⤢ = todo el tramo' : 'Clic en una pieza de la tabla para acercarte · rueda = zoom · arrastrar = mover · ⤢ = todo el tramo'}</span></div>
   <div class="tw" style="margin-top:10px;max-height:none"><table><tr><th>#</th><th>Pieza</th><th>Modelo</th><th>OP</th><th title="Cara que queda a la vista en el mueble: no debe llevar la costura">Cara A</th><th title="Cara de la pieza donde debe ir la costura del tubular (una que no se vea)">Costura</th><th title="Giro de la pieza sobre el eje del tubo">Giro</th></tr>
-  ${bar.piezas.map((p, i) => `<tr data-zp="${i}" style="cursor:zoom-in" title="Acercar a esta pieza · ${esc(geos[i] ? geos[i].name : '')} · desde ${f1(p.x)} mm · largo ${f1(p.L)} mm${esc(volteadaTip(p))}"><td style="white-space:nowrap"><i style="display:inline-block;width:12px;height:12px;border-radius:3px;background:${col(p)};vertical-align:-1px"></i> ${i + 1} 🔍</td><td><b>${esc(p.pieza)}</b>${geos[i] ? '' : ' ' + badge('er', 'No se pudo leer')}</td><td class="sm">${esc(p.ruta)}</td><td class="sm">${esc(p.op)}</td><td class="sm" style="white-space:nowrap">${caraCel(p, i)}</td><td class="sm" style="white-space:nowrap">${costCel(p, i)}</td><td class="sm" style="white-space:nowrap">${giroCel(p, i)}</td></tr>`).join('')}</table></div></div>`;
+  ${bar.piezas.map((p, i) => `<tr data-zp="${i}" style="cursor:zoom-in" title="Acercar a esta pieza · ${esc(geos[i] ? geos[i].name : '')} · desde ${f1(p.x)} mm · largo ${f1(p.L)} mm${esc(volteadaTip(p))}"><td style="white-space:nowrap"><i style="display:inline-block;width:12px;height:12px;border-radius:3px;background:${col(p)};vertical-align:-1px"></i> ${i + 1} 🔍</td><td><b>${esc(p.pieza)}</b>${geos[i] ? '' : ' ' + badge('er', 'No se pudo leer')}</td><td class="sm">${esStock(p) ? esc(p.ruta) : espCelda(p.ruta)}</td><td class="sm">${esc(p.op)}</td><td class="sm" style="white-space:nowrap">${caraCel(p, i)}</td><td class="sm" style="white-space:nowrap">${costCel(p, i)}</td><td class="sm" style="white-space:nowrap">${giroCel(p, i)}</td></tr>`).join('')}</table></div></div>`;
   mo.querySelectorAll('[data-vv]').forEach(b => b.onclick = () => { S.visor.vista = b.dataset.vv; dibujarVisorTramo(); });
   $('vClose').onclick = cerrarVisor;
   $('vFit').onclick = () => { if(en3D){ t.cam = cam3DTodo(t, $('v3d').getBoundingClientRect().width); dibujar3D(); } else { const s = $('vSvg'); setVB(s, Object.assign({}, s._home)); } };
@@ -3051,6 +3197,11 @@ function svgBar(b, colorOf, opts){
     if(gs) s += `<use href="#gs-${gs.n}" x="${x}" y="2" width="${Math.max(w, 1)}" height="${H - 4}" opacity=".5" pointer-events="none"/>`;
     const k = rutas.join(',') + '|' + p.pieza + '|' + ops.join(','), r = runs[runs.length - 1], rt = rutas.length > 1 ? rutas[0] + ' +' + (rutas.length - 1) : rutas[0] || '';
     if(r && r.k === k){ r.n++; r.x1 = p.x + p.L; } else runs.push({k, p, n: 1, x0: p.x, x1: p.x + p.L, ops, rt}); });
+  // donde cambia de OP, una raya azul: al sacar las piezas se ve qué bloque es de cada OP (2026-12-04)
+  const opK = i => esStock(b.piezas[i]) ? '' : opsDe(i).join(',');
+  if(opts.op && new Set(b.piezas.map((p, i) => opK(i)).filter(Boolean)).size > 1)
+    b.piezas.forEach((p, i) => { if(!i || !opK(i) || !opK(i - 1) || opK(i) === opK(i - 1)) return; const q = b.piezas[i - 1], xb = (q.x + q.L + p.x)/2*sc;
+      s += `<line x1="${xb}" y1="-1" x2="${xb}" y2="${H + 1}" stroke="#185fa5" stroke-width="3.5" pointer-events="none"/>`; });
   // rótulo de cada grupo de piezas iguales: arriba el nombre (con cuántas son), abajo el modelo y la OP
   const cw = (fs, t) => t.length*fs*.6, corta = (t, w, fs) => { if(cw(fs, t) <= w) return t; const n = Math.floor(w/(fs*.6)) - 1; return n >= 3 ? t.slice(0, n).trimEnd() + '…' : ''; };
   const leg = new Map();
@@ -3445,7 +3596,7 @@ function renderMultOperador(){
     ${GA[k].map((x, xi) => { const ep = estadoPiso(x), ref = gi + '|' + xi;
       if(S.opOcultar && ep.e === 'Cortado') return '';
       return `<div class="bar" style="${ep.e === 'Cortado' ? 'opacity:.6' : ''}"><div class="barhd">${tramosTxt(x.ids, R.id)} ${vecesChip(x.n)}${zonaBar(x.b).ext ? ' ' + badge('in', 'Con extensión') : ''} ${ep.html} ${pieBar(x.b)}${ep.recs}${chipsCostura(x.b, g)}<span style="flex:1"></span>
-      <button data-ver="${ref}" title="Ver el tramo con el dibujo de cada pieza, con zoom">🔍 Ver</button>${ep.pend ? `<button data-opigs="${ref}" class="${ep.enP ? '' : 'pri'}" title="Baja el IGS y marca En proceso en ${esc(maq)} ${x.n > 1 ? 'los ' + ep.pend + ' tramos iguales que faltan' : 'el tramo'}">⬇ IGS</button>` : ep.enP ? `<button data-opigs2="${ref}" title="Vuelve a bajar el IGS de este múltiple, con los giros que tenga ahora (por ejemplo, después de girar una pieza). No cambia el estado">⬇ IGS otra vez</button>` : ''}${ep.enP ? `<button class="pri" data-opfin="${ref}" title="Marca como cortado${x.n > 1 ? 's los tramos en proceso' : ''}">■ Terminar</button>` : ''}<button data-hoja="${ref}" title="Hoja de corte de este múltiple">🖨</button></div>${svgBar(x.b, col, {op: true, ops: x.ops, rutas: x.rutas})}</div>`; }).join('')}</details>`).join('')}
+      <button data-ver="${ref}" title="Ver el tramo con el dibujo de cada pieza, con zoom">🔍 Ver</button>${espHtml(x.bars)}${ep.pend ? `<button data-opigs="${ref}" class="${ep.enP ? '' : 'pri'}" title="Baja el IGS y marca En proceso en ${esc(maq)} ${x.n > 1 ? 'los ' + ep.pend + ' tramos iguales que faltan' : 'el tramo'}">⬇ IGS</button>` : ep.enP ? `<button data-opigs2="${ref}" title="Vuelve a bajar el IGS de este múltiple, con los giros que tenga ahora (por ejemplo, después de girar una pieza). No cambia el estado">⬇ IGS otra vez</button>` : ''}${ep.enP ? `<button class="pri" data-opfin="${ref}" title="Marca como cortado${x.n > 1 ? 's los tramos en proceso' : ''}">■ Terminar</button>` : ''}${comBtn(R, x)}<button data-hoja="${ref}" title="Hoja de corte de este múltiple">🖨</button></div>${svgBar(x.b, col, {op: true, ops: x.ops, rutas: x.rutas})}${comPanel(R, x)}</div>`; }).join('')}</details>`).join('')}
   ${S.cuenta && S.cuenta.equipo ? `<p class="mut sm" style="margin:14px 0 0;text-align:right">🖥 Equipo de operador de <b>${esc(maq)}</b> · <a href="#" id="opSalirEq" title="Solo Ingeniería: pide la clave de acceso del servidor">Quitar el modo operador</a></p>` : ''}`;
   const res = S.res;
   $('opOcultar').onclick = () => { S.opOcultar = !S.opOcultar; renderMultOperador(); };
@@ -3466,6 +3617,7 @@ function renderMultOperador(){
   // otra vez (Leonardo, 2026-11-26): el operador giró una pieza después de bajarlo y ya no le salía el botón; solo baja, no cambia el estado
   el.querySelectorAll('[data-opigs2]').forEach(b => b.onclick = async () => { const {g, x} = deRef(b.dataset.opigs2); await descargarTramo(x.b, g.label, null); });
   el.querySelectorAll('[data-opfin]').forEach(b => b.onclick = async () => { const {x} = deRef(b.dataset.opfin); await terminarVarios(x.bars.filter(bb => bb.estado === 'En proceso').map(bb => bb.id)); S.res = resDeGuardado(res.id); renderMultOperador(); });
+  bindComentarios(el, renderMultOperador);
   orientarAlLlegar();   // programa nuevo o caras nuevas: las piezas se orientan solas con la costura del lote de esta máquina
 }
 function renderMult(){
@@ -3524,7 +3676,7 @@ function renderMult(){
       if(ep && S.opOcultar && ep.e === 'Cortado') return '';
       const arr = !R.aprobado && prog && !g.completo && !x.b.solo;   // se arrastra sobre otro tramo para juntarlos (2026-11-26)
       return `<div class="bar" style="${ep && ep.e === 'Cortado' ? 'opacity:.6' : ''}"${arr ? ` draggable="true" data-arr="${ref}" title="Arrastra este tramo sobre otro del mismo tubular y máquina: si cabe, se juntan; si no, se rellenan los sobrantes con piezas de stock"` : ''}><div class="barhd">${tramosTxt(x.ids, R.id)} ${vecesChip(x.n)}${zonaBar(x.b).ext ? ' ' + badge('in', 'Con extensión') : ''}${ep ? ' ' + ep.html : ''} ${pieBar(x.b)}${ep ? ep.recs : ''}${chipsCostura(x.b, g)}<span style="flex:1"></span>
-      <button data-ver="${ref}" title="Ver el tramo con el dibujo de cada pieza (barrenos, ranuras y cortes), con zoom">🔍 Ver</button><button data-igs="${ref}" title="IGS con las piezas acomodadas a lo largo del tubo${ep ? ' (solo lo baja: el estado lo marca la PC de la máquina)' : ''}">⬇ IGS</button><button data-hoja="${ref}" title="Hoja de corte de este múltiple">🖨</button>${ep && ep.enP && prog ? `<button class="pri" data-mfin="${ref}" title="Marca como cortado${x.n > 1 ? 's los tramos en proceso' : ''}, por si el operador no lo cerró">■ Terminar</button>` : ''}</div>${svgBar(x.b, col, {op: true, ops: x.ops, rutas: x.rutas})}</div>`; }).join('')}
+      <button data-ver="${ref}" title="Ver el tramo con el dibujo de cada pieza (barrenos, ranuras y cortes), con zoom">🔍 Ver</button>${espHtml(x.bars)}<button data-igs="${ref}" title="IGS con las piezas acomodadas a lo largo del tubo${ep ? ' (solo lo baja: el estado lo marca la PC de la máquina)' : ''}">⬇ IGS</button>${comBtn(R, x)}<button data-hoja="${ref}" title="Hoja de corte de este múltiple">🖨</button>${ep && ep.enP && prog ? `<button class="pri" data-mfin="${ref}" title="Marca como cortado${x.n > 1 ? 's los tramos en proceso' : ''}, por si el operador no lo cerró">■ Terminar</button>` : ''}</div>${svgBar(x.b, col, {op: true, ops: x.ops, rutas: x.rutas})}${comPanel(R, x)}</div>`; }).join('')}
     ${g.largas.length ? `<p style="color:var(--er)" class="sm">Más largas que el tramo: ${[...new Set(g.largas.map(p => p.pieza + ' (' + p.ruta + ')'))].map(esc).join(', ')}</p>` : ''}</details>`).join('') || `<div class="card empty">${esc(MQ)} no tiene tramos en este programa.</div>`}
   ${S.fuera.length ? fueraHtml(MQ) : ''}`;
   bindMult();
@@ -3592,6 +3744,7 @@ function fueraHtml(maq){
 }
 function bindMult(){
   const el = $('t-mult');
+  bindComentarios(el, renderMult);
   $('mMode').onchange = e => { CFG.modo = e.target.value; saveCfg(); renderMult(); };
   if($('mWin')) $('mWin').onchange = e => { CFG.ventana = Math.max(1, +e.target.value || 2); saveCfg(); };
   $('mRec').onchange = e => { CFG.usarRecortes = e.target.checked; saveCfg(); };
@@ -4149,6 +4302,7 @@ function motivoEspera(){
   const quieto = Date.now() - _updAccion, a = document.activeElement;
   if(S.generando || S.cfgPend || S.cfgSubiendo || (S.enviando || 0) > 0 || (S.ocupado || 0) > 0) return 'trabajando';   // guardando, compartiendo o leyendo la carpeta central
   if(a && a !== document.body && (a.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName)) && quieto < UPD_CAMPO) return 'campo';
+  if(comEscribiendo() && quieto < UPD_VENTANA) return 'campo';   // un comentario a medio escribir (aunque ya no tenga el cursor)
   if(document.querySelector('.modal') && quieto < UPD_VENTANA) return 'ventana';   // visor de pieza o de tramo
   const pa = $('printArea'); if(pa && pa.style.display === 'block') return 'imprimiendo';
   if(quieto < UPD_QUIETO && !document.hidden) return 'en uso';
@@ -4194,6 +4348,11 @@ abrirCentral = enTrabajo(abrirCentral); medirNecesarios = enTrabajo(medirNecesar
 { const post = API.post.bind(API); API.post = async body => { S.enviando = (S.enviando || 0) + 1; try{ return await post(body); } finally{ S.enviando--; } }; }
 setTimeout(revisarVersion, 30000);
 setInterval(revisarVersion, UPD_CADA);
+// índice de especificaciones del OEE (ver «Especificación del modelo»): se carga aparte; al llegar se vuelve a pintar para que salga «📄 Esp.»
+{ const s = document.createElement('script'); s.src = esBanco() ? 'especificaciones.js' : ESPEC_SRC; s.async = true;
+  s.onload = () => { try{ if(S.cuenta && !comEscribiendo()) renderAll(); }catch(e){} }; document.head.appendChild(s); }
+// el menú «📄 Esp. (n)» se cierra al dar clic fuera de él o al abrir uno de sus enlaces
+document.addEventListener('click', e => document.querySelectorAll('details.espdd[open]').forEach(d => { if(!d.contains(e.target) || e.target.closest('a')) d.open = false; }));
 document.addEventListener('visibilitychange', () => { if(!document.hidden && Date.now() - _updUltRev > 60000) revisarVersion(); });
 window.addEventListener('online', () => { setTimeout(revisarVersion, 5000); });
 // si en el OEE entra o sale alguien, o cambia su máquina predeterminada, esta pantalla se ajusta a esa cuenta
