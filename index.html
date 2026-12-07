@@ -837,11 +837,15 @@ const OPT = (() => {
   function layout(bar, c){
     // orden en el tramo (Leonardo, 2026-12-04: que al sacar las piezas se identifique cuáles son de cada OP): las piezas de una misma
     // OP van juntas, primero la OP que va antes en el programa (prioridad: hora de inicio y renglón); dentro de la OP, las del mismo
-    // dibujo juntas y los dibujos largos primero (más estables en el chuck). Las de stock, al final (en lo que era el sobrante).
-    // Antes se ordenaba solo por largo y una OP podía quedar partida entre las piezas de otra
+    // dibujo juntas y los dibujos largos primero (más estables en el chuck). Las de stock, al final (en lo que era el sobrante), solo
+    // antes de las de mampara.
+    // Antes se ordenaba solo por largo y una OP podía quedar partida entre las piezas de otra.
+    // Las piezas de mampara (muy largas, p.mampara) van al final del tramo, después de las de stock (Leonardo, 2026-12-07): se cortan con
+    // alma interior para que no se flexionen y, si van primero, hay que sacar la pieza grande antes que las chicas (complicado y peligroso).
+    // Así las chicas que caben en el mismo tubular salen primero
     const kOP = p => String(p.op || ''), kDib = p => kOP(p) + '|' + (p.pieza || ''), pOP = {}, lDib = {};
     bar.piezas.forEach(p => { const o = kOP(p), d = kDib(p), pr = +p.prio || 0; pOP[o] = Math.min(o in pOP ? pOP[o] : Infinity, pr); lDib[d] = Math.max(lDib[d] || 0, +p.L || 0); });
-    bar.piezas.sort((a, b) => (a.op === 'STOCK') - (b.op === 'STOCK') || pOP[kOP(a)] - pOP[kOP(b)] || kOP(a).localeCompare(kOP(b))
+    bar.piezas.sort((a, b) => (!!a.mampara - !!b.mampara) || (a.op === 'STOCK') - (b.op === 'STOCK') || pOP[kOP(a)] - pOP[kOP(b)] || kOP(a).localeCompare(kOP(b))
       || lDib[kDib(b)] - lDib[kDib(a)] || String(a.pieza || '').localeCompare(String(b.pieza || '')) || b.L - a.L || (+a.prio || 0) - (+b.prio || 0));
     // entre dos piezas, la separación de la máquina; si alguna de las dos puntas que se tocan es abierta, al menos SEP_ABIERTO
     let x = c.refr; bar.piezas.forEach((p, i) => { if(i){ const q = bar.piezas[i - 1], ab = (q.abre && q.abre[1]) || (p.abre && p.abre[0]); x += ab ? Math.max(c.kerf, SEP_ABIERTO) : c.kerf; } p.x = x; x += p.L; });
@@ -1293,14 +1297,14 @@ function paqueteBorrador(R){
   const grupos = R.grupos.map(g => ({tipo: g.tipo, grupo: g.grupo, maquina: g.maquina || '', perfil: g.perfil || '', completo: !!g.completo, dibujo: g.dibujo || '', label: g.label, corto: g.corto, kgm: g.kgm, sku: g.sku || '', nSku: g.nSku || 0, tramo: g.tramo, tot: g.tot,
     largas: (g.largas || []).map(p => [s(p.pieza), s(p.ruta), r1(p.L), p.prio == null ? -1 : p.prio]),
     bars: g.bars.map(b => ({id: b.id, P: b.P, o: b.origen, ri: b.recorteId || '', rn: b.recorteNuevo || '', r: b.recorte || 0, c: r1(b.consumo), a: +(+b.aprov || 0).toFixed(4), u: r1(b.usado), so: b.solo ? 1 : 0, ch: b.ch, ce: b.chExt ? 1 : 0,
-      p: b.piezas.map(p => [r1(p.x), r1(p.L), s(p.op), s(p.ruta), s(p.pieza), s(p.fileId), r1(p.consumo), p.pzs > 1 ? p.pzs : 0, p.completo ? 1 : 0, p.prio || 0])}))}));
+      p: b.piezas.map(p => [r1(p.x), r1(p.L), s(p.op), s(p.ruta), s(p.pieza), s(p.fileId), r1(p.consumo), p.pzs > 1 ? p.pzs : 0, p.completo ? 1 : 0, p.prio || 0, p.mampara ? 1 : 0])}))}));
   return JSON.stringify({v: 1, id: R.id, fecha: R.fecha, archivo: R.archivo || '', autor: (S.cuenta && S.cuenta.nombre) || '', ver: R.ver || '', D, grupos});
 }
 function resDePaquete(txt){
   const d = JSON.parse(txt), D = d.D;
   const grupos = d.grupos.map(g => Object.assign({}, g, {largas: g.largas.map(a => Object.assign({pieza: D[a[0]], ruta: D[a[1]], L: a[2]}, a[3] >= 0 ? {prio: a[3]} : {})),
     bars: g.bars.map(b => ({id: b.id, tipo: g.tipo, P: b.P, origen: b.o, recorteId: b.ri, recorteNuevo: b.rn, recorte: b.r, consumo: b.c, aprov: b.a, usado: b.u, solo: !!b.so, ch: b.ch, chExt: !!b.ce, maquina: g.maquina, completo: g.completo, tipoLabel: g.label,
-      piezas: b.p.map(a => Object.assign({x: a[0], L: a[1], op: D[a[2]], ruta: D[a[3]], pieza: D[a[4]], fileId: D[a[5]], consumo: a[6], prio: a[9]}, a[7] ? {pzs: a[7]} : {}, a[8] ? {completo: true} : {}))}))}));
+      piezas: b.p.map(a => Object.assign({x: a[0], L: a[1], op: D[a[2]], ruta: D[a[3]], pieza: D[a[4]], fileId: D[a[5]], consumo: a[6], prio: a[9]}, a[7] ? {pzs: a[7]} : {}, a[8] ? {completo: true} : {}, a[10] ? {mampara: true} : {}))}))}));
   return {id: d.id, fecha: d.fecha, archivo: d.archivo, autor: d.autor, ver: d.ver || '', grupos, guardado: false, aprobado: false, compartido: true};
 }
 /* sube el borrador para los programadores; si no se puede, se queda solo en este equipo */
@@ -2251,6 +2255,9 @@ function exportarManifiesto(M){
 }
 
 /* ======================= Explosión del programa ======================= */
+/* modelos de mampara (Leonardo, 2026-12-07): sus piezas son muy largas y van al final del tramo (OPT.layout). Se reconocen por la Familia
+   del programa (MAMPARAS) o, si el programa no la trae, por la línea de la carpeta central (LINEA MAMPARA SETTO) */
+const esMampara = (o, f) => /MAMPARA/.test(norm(o && o.familia)) || /MAMPARA/.test(norm(((f && f.path && lugarCentral(f)) || {}).linea));
 function explotar(){
   S.items = []; S.fuera = []; S.sinTub = []; S.secAviso = []; S.difAviso = [];
   if(S.formato === 'laser') return explotarLaser();
@@ -2265,7 +2272,8 @@ function explotar(){
       const n = o.cant*f.p.n;
       if(ev.lv === 'er' || ev.lv === 'in' || !med || !m || !m.ok){ S.fuera.push({o, f, n, motivo: ev.notas.join(' · ') || 'Sin medida'}); return; }
       const t = tipoDe(med, f.p.cal);
-      for(let i = 0; i < n; i++) S.items.push({uid: uid++, tipo: t.key, tipoLabel: t.label, tipoCorto: t.corto, L: m.len, prio: (o.inicio || 0) + o.idx, op: o.op, ruta: f.p.ruta, pieza: f.p.pieza, fileId: f.id, med, cal: f.p.cal});
+      const mamp = esMampara(o, f);
+      for(let i = 0; i < n; i++) S.items.push({uid: uid++, tipo: t.key, tipoLabel: t.label, tipoCorto: t.corto, L: m.len, prio: (o.inicio || 0) + o.idx, op: o.op, ruta: f.p.ruta, pieza: f.p.pieza, fileId: f.id, med, cal: f.p.cal, ...(mamp ? {mampara: true} : {})});
     });
   });
 }
@@ -2313,8 +2321,10 @@ function explotarLaser(){
     const perfil = perfilDe(m);
     // con un barreno dentro del corte de su extremo derecho, la pieza va volteada de punta a punta (secuencia de corte, ver invDe)
     const inv = !completo && invDe(m);
+    // pieza de un modelo de mampara: va al final del tramo (ver esMampara)
+    const mamp = esMampara(o, f);
     for(let i = 0; i < corridas; i++) S.items.push({uid: uid++, tipo: t.key, tipoLabel: t.label, tipoCorto: t.corto, L: m.len, prio: o.idx, op: o.op, ruta: o.ruta, pieza: sm ? f.p.pieza : o.dibujo, fileId: f.id,
-      med, cal, pzs, completo, validado: esMult, solo: cb === 'solo', perfil, abre: abreEn(m, inv), ...(inv ? {inv: true} : {}), maquina: o.maquina, grupo: o.maquina + '|' + t.key + (completo ? '|' + f.id : '') + '|' + perfil, ...(sm ? {deMultiple: o.dibujo} : {})});
+      med, cal, pzs, completo, validado: esMult, solo: cb === 'solo', perfil, abre: abreEn(m, inv), ...(inv ? {inv: true} : {}), maquina: o.maquina, grupo: o.maquina + '|' + t.key + (completo ? '|' + f.id : '') + '|' + perfil, ...(sm ? {deMultiple: o.dibujo} : {}), ...(mamp ? {mampara: true} : {})});
   });
   avisosEspesor();
 }
