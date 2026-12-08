@@ -789,6 +789,389 @@ const IGES = (() => {
   return {parse, analyze, measure, placement, combine, spec, holl, inspect, wire, cuerpo};
 })();
 
+/* ===== .zzx de TubesT (Leonardo, 2026-12-08) =====
+   El IGS del múltiple se convierte al archivo que guarda TubesT Lite 7.1.27.1 (NestResults3D), para abrirlo en TubesT / TubePro
+   sin darlo de alta. En prueba: lo bajan Programador e Ingeniero con «⬇ ZZX» en los múltiples (programa aprobado o generado). */
+// lector / escritor del binario de TubesT (BCMP) y utilidades (MD5, ZIP)
+const ZB2 = (() => {
+  // ---------- MD5 (bytes → hex) ----------
+  function md5(bytes){
+    const K = new Uint32Array(64), S = [7,12,17,22,7,12,17,22,7,12,17,22,7,12,17,22,5,9,14,20,5,9,14,20,5,9,14,20,5,9,14,20,4,11,16,23,4,11,16,23,4,11,16,23,4,11,16,23,6,10,15,21,6,10,15,21,6,10,15,21,6,10,15,21];
+    for(let i = 0; i < 64; i++) K[i] = Math.floor(Math.abs(Math.sin(i + 1))*4294967296) >>> 0;
+    const n = bytes.length, total = ((n + 8) >> 6) + 1, M = new Uint32Array(total*16);
+    for(let i = 0; i < n; i++) M[i >> 2] |= bytes[i] << ((i % 4)*8);
+    M[n >> 2] |= 0x80 << ((n % 4)*8); M[total*16 - 2] = (n*8) >>> 0; M[total*16 - 1] = Math.floor(n/536870912) >>> 0;
+    let a0 = 0x67452301, b0 = 0xefcdab89, c0 = 0x98badcfe, d0 = 0x10325476;
+    for(let ch = 0; ch < total; ch++){
+      let A = a0, B = b0, C = c0, D = d0;
+      for(let i = 0; i < 64; i++){
+        let F, g;
+        if(i < 16){ F = (B & C) | (~B & D); g = i; } else if(i < 32){ F = (D & B) | (~D & C); g = (5*i + 1) % 16; }
+        else if(i < 48){ F = B ^ C ^ D; g = (3*i + 5) % 16; } else { F = C ^ (B | ~D); g = (7*i) % 16; }
+        F = (F + A + K[i] + M[ch*16 + g]) >>> 0; A = D; D = C; C = B; B = (B + ((F << S[i]) | (F >>> (32 - S[i])))) >>> 0;
+      }
+      a0 = (a0 + A) >>> 0; b0 = (b0 + B) >>> 0; c0 = (c0 + C) >>> 0; d0 = (d0 + D) >>> 0;
+    }
+    return [a0, b0, c0, d0].map(v => [0, 8, 16, 24].map(s => ((v >>> s) & 255).toString(16).padStart(2, '0')).join('')).join('');
+  }
+  // ---------- ZIP (deflate con CompressionStream) ----------
+  const CRC = (() => { const t = new Uint32Array(256); for(let n = 0; n < 256; n++){ let c = n; for(let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0; } return t; })();
+  const crc32 = b => { let c = 0xffffffff; for(let i = 0; i < b.length; i++) c = CRC[(c ^ b[i]) & 255] ^ (c >>> 8); return (c ^ 0xffffffff) >>> 0; };
+  async function deflate(b){ const cs = new CompressionStream('deflate-raw'); const w = cs.writable.getWriter(); w.write(b); w.close(); return new Uint8Array(await new Response(cs.readable).arrayBuffer()); }
+  async function zip(entries, fecha){
+    const d = fecha || new Date(), dt = ((d.getHours() << 11) | (d.getMinutes() << 5) | (d.getSeconds() >> 1)) & 0xffff, dd = (((d.getFullYear() - 1980) << 9) | ((d.getMonth() + 1) << 5) | d.getDate()) & 0xffff;
+    const enc = new TextEncoder(), parts = [], cen = []; let off = 0;
+    for(const e of entries){
+      const name = enc.encode(e.name), dir = e.data == null, raw = dir ? new Uint8Array(0) : e.data, comp = dir ? raw : await deflate(raw), crc = dir ? 0 : crc32(raw), meth = dir ? 0 : 8;
+      const h = new DataView(new ArrayBuffer(30)); h.setUint32(0, 0x04034b50, true); h.setUint16(4, 20, true); h.setUint16(6, 0, true); h.setUint16(8, meth, true); h.setUint16(10, dt, true); h.setUint16(12, dd, true);
+      h.setUint32(14, crc, true); h.setUint32(18, comp.length, true); h.setUint32(22, raw.length, true); h.setUint16(26, name.length, true); h.setUint16(28, 0, true);
+      parts.push(new Uint8Array(h.buffer), name, comp);
+      const c = new DataView(new ArrayBuffer(46)); c.setUint32(0, 0x02014b50, true); c.setUint16(4, 20, true); c.setUint16(6, 20, true); c.setUint16(8, 0, true); c.setUint16(10, meth, true); c.setUint16(12, dt, true); c.setUint16(14, dd, true);
+      c.setUint32(16, crc, true); c.setUint32(20, comp.length, true); c.setUint32(24, raw.length, true); c.setUint16(28, name.length, true); c.setUint32(38, dir ? 0x10 : 0x20, true); c.setUint32(42, off, true);
+      cen.push(new Uint8Array(c.buffer), name); off += 30 + name.length + comp.length;
+    }
+    const cl = cen.reduce((s, x) => s + x.length, 0), z = new DataView(new ArrayBuffer(22)); z.setUint32(0, 0x06054b50, true); z.setUint16(8, entries.length, true); z.setUint16(10, entries.length, true); z.setUint32(12, cl, true); z.setUint32(16, off, true);
+    return new Blob([...parts, ...cen, new Uint8Array(z.buffer)], {type: 'application/octet-stream'});
+  }
+  // ---------- escritor binario ----------
+  class BW {
+    constructor(){ this.a = new Uint8Array(1 << 16); this.dv = new DataView(this.a.buffer); this.n = 0; }
+    ens(k){ if(this.n + k <= this.a.length) return; let L = this.a.length; while(L < this.n + k) L *= 2; const b = new Uint8Array(L); b.set(this.a); this.a = b; this.dv = new DataView(b.buffer); }
+    u8(v){ this.ens(1); this.a[this.n++] = v; } u32(v){ this.ens(4); this.dv.setUint32(this.n, v >>> 0, true); this.n += 4; } i32(v){ this.ens(4); this.dv.setInt32(this.n, v, true); this.n += 4; }
+    f64(v){ this.ens(8); this.dv.setFloat64(this.n, v, true); this.n += 8; } bytes(b){ this.ens(b.length); this.a.set(b, this.n); this.n += b.length; }
+    set32(p, v){ this.dv.setUint32(p, v >>> 0, true); }
+    str(s){ this.u8(0x53); this.u8(0); this.ens(2); this.dv.setUint16(this.n, s.length, true); this.n += 2; for(let i = 0; i < s.length; i++) this.u8(s.charCodeAt(i)); while(s.length % 4 && this.n % 4) this.u8(0); }
+    v3(p){ this.u32(0x00030018); this.f64(p[0]); this.f64(p[1]); this.f64(p[2]); } v2(p){ this.u32(0x00020010); this.f64(p[0]); this.f64(p[1]); }
+    obj(type, fill, tail){ const st = this.n; this.u32(0xd1d1d1d1); this.u32(0); const lp = this.n; this.u32(0); this.u32(0); this.str(type); while((this.n - st) % 8) this.u8(0); fill(); if(tail) this.bytes(tail); this.u32(0xd0d0d0d0); this.set32(lp, this.n - st); while(this.n % 8) this.u8(0); return st; }
+    blk(name, ver, fill){ const st = this.n; this.u32(0xc1c1c1c1); this.u32(ver); const sp = this.n; this.u32(0); this.u32(0); this.str(name); if(fill) fill(); this.u32(0xc0c0c0c0); this.set32(sp, this.n - st); }
+    out(){ return this.a.slice(0, this.n); }
+  }
+  // archivo data.bin: cabecera BCMP de 4096 bytes + objetos
+  function archivo(fill){ const w = new BW(); w.bytes(new Uint8Array(4096)); fill(w); const b = w.out(); const dv = new DataView(b.buffer); dv.setUint32(0, 0x504d4342, true); dv.setUint32(4, b.length, true); dv.setUint32(8, 1, true); return b; }
+  // ---------- lector genérico (objetos → bloques con sus datos crudos) ----------
+  function leer(u){
+    const dv = new DataView(u.buffer, u.byteOffset, u.byteLength), objs = []; let o = 4096;
+    const str = p => { const n = dv.getUint16(p + 2, true); let s = ''; for(let i = 0; i < n; i++) s += String.fromCharCode(u[p + 4 + i]); return {s, end: p + 4 + n + ((4 - n % 4) % 4)}; };
+    while(o + 4 <= u.length){
+      if(dv.getUint32(o, true) !== 0xd1d1d1d1){ o += 4; continue; }
+      const len = dv.getUint32(o + 8, true), nm = str(o + 16), ob = {at: o, len, type: nm.s, blocks: []}; let p = nm.end; while((p - o) % 8) p++; const fin = o + len - 4;
+      while(p < fin && dv.getUint32(p, true) === 0xc1c1c1c1){ const ver = dv.getUint32(p + 4, true), size = dv.getUint32(p + 8, true), bn = str(p + 16); ob.blocks.push({name: bn.s, ver, data: u.slice(bn.end, p + size - 4)}); p += size; }
+      ob.tail = u.slice(p, fin); objs.push(ob); o += len; while(o % 8) o++;
+    }
+    return objs;
+  }
+  function escribir(objs){ return archivo(w => objs.forEach(ob => w.obj(ob.type, () => ob.blocks.forEach(b => w.blk(b.name, b.ver, () => w.bytes(b.data))), ob.tail.length ? ob.tail : null))); }
+  const igual = (a, b) => a.length === b.length && a.every((v, i) => v === b[i]);
+  return {md5, zip, crc32, BW, archivo, leer, escribir, igual};
+})();
+// IGS del múltiple → .zzx de TubesT Lite 7.1.27.1 (NestResults3D, FileVer 65542)
+const ZZXG = (() => {
+  const B = ZB2, PI = Math.PI;
+  const num = t => (t == null || t === '') ? 0 : parseFloat(String(t).replace(/D/i, 'E'));
+  const IDM = () => [1,0,0,0, 0,1,0,0, 0,0,1,0];
+  const mul = (A, C) => { const r = []; for(let i = 0; i < 3; i++){ for(let j = 0; j < 3; j++) r[i*4 + j] = A[i*4]*C[j] + A[i*4 + 1]*C[4 + j] + A[i*4 + 2]*C[8 + j]; r[i*4 + 3] = A[i*4]*C[3] + A[i*4 + 1]*C[7] + A[i*4 + 2]*C[11] + A[i*4 + 3]; } return r; };
+  const app = (M, p) => [M[0]*p[0] + M[1]*p[1] + M[2]*p[2] + M[3], M[4]*p[0] + M[5]*p[1] + M[6]*p[2] + M[7], M[8]*p[0] + M[9]*p[1] + M[10]*p[2] + M[11]];
+  function ownM(m, e, seen){ seen = seen || new Set(); const tp = e.d[4]; if(!tp || seen.has(tp)) return IDM(); seen.add(tp);
+    const x = m.byDe[tp]; if(!x || x.type !== 124) return IDM(); return mul(ownM(m, x, seen), x.t.slice(1, 13).map(num)); }
+  const sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]], len = v => Math.hypot(v[0], v[1], v[2]);
+
+  /* ---------- NURBS ---------- */
+  function evalN(c, u){ const p = c.dg, T = c.kn, K = c.cp.length - 1; let k = p; while(k < K && T[k + 1] <= u) k++;
+    const d = []; for(let j = 0; j <= p; j++){ const i = k - p + j, w = c.w[i]; d.push([c.cp[i][0]*w, c.cp[i][1]*w, c.cp[i][2]*w, w]); }
+    for(let r = 1; r <= p; r++) for(let j = p; j >= r; j--){ const i = k - p + j, den = T[i + p - r + 1] - T[i], a = den ? (u - T[i])/den : 0; d[j] = d[j].map((v, q) => (1 - a)*d[j - 1][q] + a*v); }
+    const h = d[p]; return [h[0]/h[3], h[1]/h[3], h[2]/h[3]]; }
+  const dom = c => [c.kn[c.dg], c.kn[c.cp.length]];
+  function insertar(c, u){ // inserción de un nudo (Boehm) en coordenadas homogéneas
+    const p = c.dg, T = c.kn, n = c.cp.length - 1; let k = p; while(k < n && T[k + 1] <= u) k++;
+    const H = c.cp.map((q, i) => [q[0]*c.w[i], q[1]*c.w[i], q[2]*c.w[i], c.w[i]]), Q = [];
+    for(let i = 0; i <= n + 1; i++){ if(i <= k - p) Q.push(H[i]); else if(i > k) Q.push(H[i - 1]); else { const a = (u - T[i])/(T[i + p] - T[i]); Q.push(H[i].map((v, q) => a*v + (1 - a)*H[i - 1][q])); } }
+    return {k: 'N', dg: p, kn: T.slice(0, k + 1).concat([u], T.slice(k + 1)), cp: Q.map(h => [h[0]/h[3], h[1]/h[3], h[2]/h[3]]), w: Q.map(h => h[3])}; }
+  function recortar(c, u0, u1){ const [a, b] = dom(c), eps = 1e-9; if(u0 <= a + eps && u1 >= b - eps) return c; const p = c.dg;
+    const mult = (cc, u) => cc.kn.filter(v => Math.abs(v - u) < eps).length;
+    if(u0 > a + eps) while(mult(c, u0) < p) c = insertar(c, u0);
+    if(u1 < b - eps) while(mult(c, u1) < p) c = insertar(c, u1);
+    const last = c.kn.reduce((r, v, i) => Math.abs(v - u0) < eps || (u0 <= a + eps && i <= p) ? i : r, -1), s = last - p + 1, f1 = c.kn.findIndex(v => Math.abs(v - Math.min(u1, b)) < eps);
+    return {k: 'N', dg: p, kn: [u0 <= a + eps ? a : u0].concat(c.kn.slice(s, f1 + p), [u1 >= b - eps ? b : u1]), cp: c.cp.slice(s - 1, f1), w: c.w.slice(s - 1, f1)}; }
+  function arco(cx, cy, zt, sx, sy, ex, ey){ // arco 100 (antihorario en su plano) → NURBS racional de grado 2
+    const r = Math.hypot(sx - cx, sy - cy); let a1 = Math.atan2(sy - cy, sx - cx), a2 = Math.atan2(ey - cy, ex - cx); if(a2 <= a1 + 1e-9) a2 += 2*PI;
+    const n = Math.max(1, Math.ceil((a2 - a1)/(PI/2) - 1e-9)), d = (a2 - a1)/n, w1 = Math.cos(d/2), cp = [[sx, sy, zt]], w = [1], kn = [0, 0, 0];
+    for(let i = 0; i < n; i++){ const t0 = a1 + i*d, tm = t0 + d/2; cp.push([cx + r/w1*Math.cos(tm), cy + r/w1*Math.sin(tm), zt]); w.push(w1);
+      cp.push(i === n - 1 ? [ex, ey, zt] : [cx + r*Math.cos(t0 + d), cy + r*Math.sin(t0 + d), zt]); w.push(1); if(i < n - 1) kn.push((i + 1)/n, (i + 1)/n); }
+    kn.push(1, 1, 1); return {k: 'N', dg: 2, kn, cp, w}; }
+
+  /* ---------- curvas del IGS en espacio de modelo ---------- */
+  function prims(m, de, M, out){
+    const e = m.byDe[de]; if(!e) throw new Error('El IGS apunta a una entidad que no existe (DE ' + de + ')');
+    const MM = mul(M, ownM(m, e)), t = e.t, I = k => parseInt(t[k]) || 0, n = k => num(t[k]);
+    switch(e.type){
+      case 102: for(let k = 0; k < I(1); k++) prims(m, I(2 + k), MM, out); break;
+      case 110: out.push({k: 'L', a: app(MM, [n(1), n(2), n(3)]), b: app(MM, [n(4), n(5), n(6)])}); break;
+      case 100: { const c = arco(n(2), n(3), n(1), n(4), n(5), n(6), n(7)); c.cp = c.cp.map(p => app(MM, p)); out.push(c); break; }
+      case 126: { const K = I(1), D = I(2), A = K + D + 1, kb = 7, wb = kb + A + 1, pb = wb + K + 1, vb = pb + 3*(K + 1);
+        const kn = [], w = [], cp = []; for(let i = 0; i <= A; i++) kn.push(n(kb + i)); for(let i = 0; i <= K; i++){ w.push(n(wb + i) || 1); cp.push(app(MM, [n(pb + 3*i), n(pb + 3*i + 1), n(pb + 3*i + 2)])); }
+        let c = {k: 'N', dg: D, kn, cp, w}; c = recortar(c, n(vb), n(vb + 1));
+        if(D === 1 && c.cp.length === 2) out.push({k: 'L', a: c.cp[0], b: c.cp[1]}); else out.push(c); break; }
+      case 106: { const ip = I(1), N = I(2), P = []; if(ip === 1){ for(let k = 0; k < N; k++) P.push([n(4 + 2*k), n(5 + 2*k), n(3)]); } else { const st = ip === 2 ? 3 : 6; for(let k = 0; k < N; k++) P.push([n(3 + st*k), n(4 + st*k), n(5 + st*k)]); }
+        for(let k = 0; k + 1 < P.length; k++) out.push({k: 'L', a: app(MM, P[k]), b: app(MM, P[k + 1])}); break; }
+      default: throw new Error('El IGS trae una curva de tipo ' + e.type + ' que todavía no se convierte a .zzx');
+    }
+  }
+  const mapP = (pr, f) => pr.k === 'L' ? {k: 'L', a: f(pr.a), b: f(pr.b)} : Object.assign({}, pr, {cp: pr.cp.map(f)});
+  const ini = pr => pr.k === 'L' ? pr.a : pr.cp[0], fin = pr => pr.k === 'L' ? pr.b : pr.cp[pr.cp.length - 1];
+  const medio = pr => { if(pr.k === 'L') return pr.a.map((v, i) => (v + pr.b[i])/2); const [a, b] = dom(pr); return evalN(pr, (a + b)/2); };
+  const muestras = (pr, n) => { if(pr.k === 'L') return [pr.a, medio(pr), pr.b]; const [a, b] = dom(pr), r = []; for(let i = 0; i <= (n || 8); i++) r.push(evalN(pr, a + (b - a)*i/(n || 8))); return r; };
+  // círculo que mejor pasa por los puntos (en X, Y; ajuste algebraico) → centro, radio y la mayor desviación
+  function circulo(P){ const Q = []; P.forEach(p => { if(!Q.some(q => Math.abs(q[0] - p[0]) < 1e-4 && Math.abs(q[1] - p[1]) < 1e-4)) Q.push(p); }); if(Q.length < 3) return null;
+    let Sxx = 0, Sxy = 0, Syy = 0, Sx = 0, Sy = 0, Sxz = 0, Syz = 0, Sz = 0; const n = Q.length;
+    const mx = avgK(Q, 0), my = avgK(Q, 1);
+    Q.forEach(p => { const x = p[0] - mx, y = p[1] - my, z = x*x + y*y; Sxx += x*x; Sxy += x*y; Syy += y*y; Sx += x; Sy += y; Sxz += x*z; Syz += y*z; Sz += z; });
+    // x² + y² + D x + E y + F = 0
+    const M = [[Sxx, Sxy, Sx], [Sxy, Syy, Sy], [Sx, Sy, n]], v = [-Sxz, -Syz, -Sz];
+    const det = m => m[0][0]*(m[1][1]*m[2][2] - m[1][2]*m[2][1]) - m[0][1]*(m[1][0]*m[2][2] - m[1][2]*m[2][0]) + m[0][2]*(m[1][0]*m[2][1] - m[1][1]*m[2][0]);
+    const d = det(M); if(Math.abs(d) < 1e-12) return null;
+    const col = k => M.map((r, i) => r.map((x, j) => j === k ? v[i] : x)), D = det(col(0))/d, E = det(col(1))/d, Fc = det(col(2))/d;
+    const cx = -D/2, cy = -E/2, r2 = cx*cx + cy*cy - Fc; if(!(r2 > 0)) return null; const r = Math.sqrt(r2);
+    const res = Math.max(...Q.map(p => Math.abs(Math.hypot(p[0] - mx - cx, p[1] - my - cy) - r)));
+    return {c: [cx + mx, cy + my], r, res}; }
+  const avgK = (P, k) => P.reduce((s, p) => s + p[k], 0)/P.length;
+  const invertir = pr => { if(pr.k === 'L') return {k: 'L', a: pr.b, b: pr.a}; const T = pr.kn, s = T[0] + T[T.length - 1]; return {k: 'N', dg: pr.dg, kn: T.map(v => s - v).reverse(), cp: pr.cp.slice().reverse(), w: pr.w.slice().reverse()}; };
+
+  /* ---------- caras (144) ---------- */
+  function caras(m){
+    const out = [];
+    m.ents.forEach(e => { if(e.type !== 144) return; const t = e.t, I = k => parseInt(t[k]) || 0, M = ownM(m, e);
+      if(I(2) === 0) throw new Error('Una cara del IGS no trae su contorno (144 con N1 = 0)');
+      const lazos = [I(4)].concat(Array.from({length: I(3)}, (_, k) => I(5 + k))).map(b => { const c = m.byDe[b], ps = [];
+        if(c && c.type === 142){ const cp = parseInt(c.t[4]) || 0; if(!cp) throw new Error('Una cara del IGS no trae su curva en el espacio del modelo'); prims(m, cp, mul(M, ownM(m, c)), ps); }
+        else prims(m, b, M, ps); return ps; });
+      out.push({de: e.de, sup: I(1), M, lazos}); });
+    if(!out.length) throw new Error('El IGS no trae superficies recortadas (144): no se puede armar el .zzx');
+    return out;
+  }
+  // esquinas: superficies de revolución (120) con eje paralelo al del tubo → radio y centro
+  function cilindros(m, cs, F){
+    const r = []; cs.forEach(c => { const s = m.byDe[c.sup]; if(!s || s.type !== 120) return; const MS = mul(c.M, ownM(m, s));
+      const L = m.byDe[parseInt(s.t[1])], G = m.byDe[parseInt(s.t[2])]; if(!L || L.type !== 110 || !G) return;
+      const ML = mul(MS, ownM(m, L)), p0 = F(app(ML, [num(L.t[1]), num(L.t[2]), num(L.t[3])])), p1 = F(app(ML, [num(L.t[4]), num(L.t[5]), num(L.t[6])])), u = sub(p1, p0), lu = len(u);
+      if(!lu || Math.abs(u[2])/lu < 0.999) return; const g = []; try { prims(m, G.de, MS, g); } catch(e){ return; } if(!g.length) return;
+      const q = F(ini(g[0])); r.push({c: [p0[0], p0[1]], r: Math.hypot(q[0] - p0[0], q[1] - p0[1])}); });
+    return r;
+  }
+
+  /* ---------- IGS → modelo de TubesT (contornos en el marco de TubesT: eje = Z desde 0, sección centrada en X, Y) ---------- */
+  function modelo(text, opts){
+    opts = opts || {}; const m = IGES.parse(text), cs = caras(m), tol = opts.tol || 0.02;
+    // marco: eje = la dirección más larga; giro cíclico como TubesT al importar (eje X del IGS → X=y, Y=z; eje Y → X=z, Y=x).
+    // En el rectangular TubesT deja siempre el lado corto en X (73 de 73 .zzx de la carpeta central): si queda al revés, gira -90° en Z
+    const todos = cs.flatMap(c => c.lazos.flat().flatMap(pr => muestras(pr, 4)));
+    const lo = [0, 1, 2].map(k => Math.min(...todos.map(p => p[k]))), hi = [0, 1, 2].map(k => Math.max(...todos.map(p => p[k]))), ext = hi.map((v, k) => v - lo[k]);
+    const ax = ext.indexOf(Math.max(...ext)), i1 = (ax + 1) % 3, i2 = (ax + 2) % 3, c1 = (lo[i1] + hi[i1])/2, c2 = (lo[i2] + hi[i2])/2;
+    const giro = ext[i1] - ext[i2] > 0.02;
+    const F = giro ? p => [p[i2] - c2, -(p[i1] - c1), p[ax] - lo[ax]] : p => [p[i1] - c1, p[i2] - c2, p[ax] - lo[ax]];
+    cs.forEach(c => c.lazos = c.lazos.map(l => l.map(pr => mapP(pr, F))));
+    const r4 = v => Math.round(v*1e4)/1e4, a = r4((giro ? ext[i2] : ext[i1])/2), b = r4((giro ? ext[i1] : ext[i2])/2), L = r4(ext[ax]);
+    // sección y piel del tubo, cara por cara y sin depender de un solo radio de esquina: un múltiple puede traer piezas dibujadas
+    // con radio (o pared) un poco distinto. Una cara de la piel es plana a |X| o |Y| fija, o un cilindro con eje paralelo al tubo
+    const tolS = 0.03, tolI = 0.08, rng = v => Math.max(...v) - Math.min(...v), avg = v => v.reduce((s, x) => s + x, 0)/v.length;
+    const geo = cs.map(c => { const P = c.lazos.flat().flatMap(pr => muestras(pr, 6)), X = P.map(p => Math.abs(p[0])), Y = P.map(p => Math.abs(p[1]));
+      const g = {xc: rng(X) < tolS ? avg(X) : null, yc: rng(Y) < tolS ? avg(Y) : null, xmax: Math.max(...X), ymax: Math.max(...Y)};
+      if(g.xc == null && g.yc == null){ const ci = circulo(P); if(ci && ci.res < tolS) g.ci = ci; }
+      return g; });
+    const redondo = Math.abs(a - b) < 0.05 && !geo.some(g => g.xc != null && Math.abs(g.xc - a) < tolS) && geo.some(g => g.ci && Math.hypot(g.ci.c[0], g.ci.c[1]) < 0.05 && Math.abs(g.ci.r - a) < tolS);
+    // pared: la distancia de la piel interior a la exterior. Se lee primero en las esquinas interiores (cilindros con eje paralelo al
+    // tubo, a la misma distancia de los dos lados: ninguna cara de corte es así); si el tubo no trae esquinas, en las caras planas
+    // interiores, pesando cada cara por su largo (las paredes de los barrenos son cortas)
+    const zr = c => { const z = c.lazos.flat().flatMap(pr => muestras(pr, 2)).map(p => p[2]); return rng(z); };
+    const candE = [], cand = [];
+    geo.forEach((g, i) => { if(redondo){ if(g.ci && Math.hypot(g.ci.c[0], g.ci.c[1]) < 0.05 && a - g.ci.r > 0.2 && a - g.ci.r < 5) candE.push(a - g.ci.r); return; }
+      if(g.ci && g.ci.r < Math.min(a, b) && Math.abs(g.ci.c[0]) > 0.1 && Math.abs(g.ci.c[1]) > 0.1){ const ox = a - (Math.abs(g.ci.c[0]) + g.ci.r), oy = b - (Math.abs(g.ci.c[1]) + g.ci.r);
+        if(ox > 0.2 && ox < 5 && Math.abs(ox - oy) < tolI) candE.push(ox); }
+      const w = Math.max(1, Math.round(zr(cs[i])));
+      if(g.xc != null && a - g.xc > 0.2 && a - g.xc < 5 && g.ymax <= b - (a - g.xc) + tolI) for(let k = 0; k < w; k++) cand.push(a - g.xc);
+      if(g.yc != null && b - g.yc > 0.2 && b - g.yc < 5 && g.xmax <= a - (b - g.yc) + tolI) for(let k = 0; k < w; k++) cand.push(b - g.yc); });
+    const moda = v => { const h = new Map(); v.forEach(x => { const k = Math.round(x*100)/100; h.set(k, (h.get(k) || 0) + 1); }); let bk = null, bn = 0; h.forEach((n, k) => { if(n > bn){ bn = n; bk = k; } }); return bk; };
+    let t = opts.pared || moda(candE) || moda(cand);
+    if(!t){ const ins = IGES.inspect(text, null, null); t = ins.ok && ins.wall; }
+    if(!t) throw new Error('No pude leer la pared del tubo en el IGS');
+    if(opts.debug){ opts.debug.ab = {a, b, t, L, redondo}; opts.debug.cand = 'esq ' + moda(candE) + ' de ' + candE.length + ' · planas ' + moda(cand) + ' de ' + cand.length; opts.debug.geo = geo; opts.debug.cs = cs; }
+    const sobre = (v, w) => Math.abs(v - w) < tolS, cerca = (v, w) => Math.abs(v - w) < tolI;
+    const rExt = [], rInt = [];
+    cs.forEach((c, i) => { const g = geo[i]; let tipo = 'pared';
+      if(redondo){ if(g.ci && Math.hypot(g.ci.c[0], g.ci.c[1]) < 0.05){ if(sobre(g.ci.r, a)) tipo = 'ext'; else if(cerca(g.ci.r, a - t)) tipo = 'int'; } }
+      else if((g.xc != null && sobre(g.xc, a) && g.ymax <= b + tolS) || (g.yc != null && sobre(g.yc, b) && g.xmax <= a + tolS)) tipo = 'ext';
+      else if((g.xc != null && cerca(g.xc, a - t) && g.ymax <= b - t + tolI) || (g.yc != null && cerca(g.yc, b - t) && g.xmax <= a - t + tolI)) tipo = 'int';
+      else if(g.ci && g.ci.r < Math.min(a, b)){ const ex = Math.abs(g.ci.c[0]) + g.ci.r, ey = Math.abs(g.ci.c[1]) + g.ci.r;
+        if(sobre(ex, a) && sobre(ey, b)){ tipo = 'ext'; rExt.push(g.ci.r); } else if(cerca(ex, a - t) && cerca(ey, b - t)){ tipo = 'int'; rInt.push(g.ci.r); } }
+      c.tipo = tipo; });
+    let Ro = 0, Ri = 0;
+    if(!redondo){ Ro = moda(rExt) || 0; Ri = moda(rInt) || 0;
+      if(!Ro){ const cil = cilindros(m, cs, F); Ro = moda(cil.filter(x => sobre(Math.abs(x.c[0]) + x.r, a) && sobre(Math.abs(x.c[1]) + x.r, b)).map(x => x.r)) || 0; }
+      if(!Ro) throw new Error('No pude leer el radio de las esquinas del tubo en el IGS'); if(!Ri) Ri = Math.max(0.01, Ro - t);
+      if(opts.debug){ opts.debug.rExt = [...new Set(rExt.map(r => r.toFixed(2)))]; opts.debug.rInt = [...new Set(rInt.map(r => r.toFixed(2)))]; } }
+    // aristas: la misma arista aparece en las dos caras que separa (en cada una con su copia de la curva)
+    // un punto = el mismo vértice si está a menos de 0.006 mm de otro ya visto (no se redondea: 9.525 o 7.525 de las medidas en pulgadas
+    // caen justo en la mitad del redondeo a 0.01 y la copia de cada cara se iba para un lado distinto)
+    const VG = 0.01, VT = 0.006, celdas = new Map(); let nV = 0;
+    const kp = p => { const c = p.map(v => Math.floor(v/VG));
+      for(let dx = -1; dx <= 1; dx++) for(let dy = -1; dy <= 1; dy++) for(let dz = -1; dz <= 1; dz++){ const Lc = celdas.get((c[0] + dx) + ',' + (c[1] + dy) + ',' + (c[2] + dz));
+        if(Lc) for(const q of Lc) if(Math.abs(q.p[0] - p[0]) < VT && Math.abs(q.p[1] - p[1]) < VT && Math.abs(q.p[2] - p[2]) < VT) return q.k; }
+      const k = 'v' + (nV++), ck = c.join(','); if(!celdas.has(ck)) celdas.set(ck, []); celdas.get(ck).push({p, k}); return k; };
+    const clave = pr => { const s = kp(ini(pr)), e = kp(fin(pr)); return (s < e ? s + '|' + e : e + '|' + s) + '|' + kp(medio(pr)); };
+    const ar = new Map();
+    cs.forEach((c, ci) => c.lazos.forEach(l => l.forEach(pr => { const k = clave(pr); if(!ar.has(k)) ar.set(k, {k, pr, caras: []}); ar.get(k).caras.push(ci); })));
+    const tipos = x => new Set(x.caras.map(ci => cs[ci].tipo));
+    const ejeZ = pr => { if(pr.k !== 'L') return false; const v = sub(pr.b, pr.a), l = len(v); return l > 0.5 && Math.abs(v[2])/l > 0.9999; };
+    // contorno = arista entre la piel (exterior o interior) y una cara de pared. Va una copia por cada cara de la piel que la trae:
+    // dos piezas pegadas comparten la arista del corte que las separa y cada una arma su propio lazo con su copia
+    const ady = new Map(); [...ar.values()].forEach(x => x.caras.forEach(c1 => x.caras.forEach(c2 => { if(c1 === c2) return; if(!ady.has(c1)) ady.set(c1, new Set()); ady.get(c1).add(c2); })));
+    const borde = tipo => { const out = []; cs.forEach((c, ci) => { if(c.tipo !== tipo) return; c.lazos.forEach(l => l.forEach(pr => { const k = clave(pr); if(tipos(ar.get(k)).has('pared')) out.push({k, pr, cara: ci}); })); }); return out; };
+    const bordeExt = borde('ext'), bordeInt = borde('int');
+    // orilla = arista a lo largo del tubo entre dos caras de la piel de distinto tipo (plana y esquina). Una arista entre dos caras de
+    // la piel en el mismo plano (o fuera del eje) es una línea dibujada sobre la cara: TubesT la corta (marcas de Ø1.6, el puente entre
+    // dos piezas de un múltiple de Ingeniería), así que entra a los contornos, una sola vez
+    const tipoCara = ci => { const g = geo[ci]; return g.xc != null ? 'X' + Math.round(g.xc*10) : g.yc != null ? 'Y' + Math.round(g.yc*10) : g.ci ? 'C' : '?'; };
+    const esOrilla = x => ejeZ(x.pr) && (redondo || new Set(x.caras.map(tipoCara)).size > 1 || x.caras.every(ci => tipoCara(ci) === 'C'));
+    const piel = (x, tp) => { const s = tipos(x); return s.size === 1 && s.has(tp) && x.caras.length >= 2; };
+    const orExt = [...ar.values()].filter(x => piel(x, 'ext') && esOrilla(x));
+    const orInt = [...ar.values()].filter(x => piel(x, 'int') && esOrilla(x));
+    const rayas = [...ar.values()].filter(x => piel(x, 'ext') && !esOrilla(x));
+    rayas.forEach(x => bordeExt.push({k: x.k, pr: x.pr, cara: x.caras[0], raya: true}));
+    // lazos cerrados
+    function lazos(lista){
+      const porV = new Map(), usada = new Set(), out = [];
+      lista.forEach((x, i) => [kp(ini(x.pr)), kp(fin(x.pr))].forEach(v => { if(!porV.has(v)) porV.set(v, []); porV.get(v).push(i); }));
+      // con líneas dibujadas puede haber vértices impares (ahí empieza o acaba un contorno abierto): se arranca por ellos
+      const impar = v => (porV.get(v) || []).length % 2 === 1;
+      const orden = lista.map((x, i) => i).sort((p, q) => (impar(kp(ini(lista[q].pr))) || impar(kp(fin(lista[q].pr)))) - (impar(kp(ini(lista[p].pr))) || impar(kp(fin(lista[p].pr)))));
+      orden.forEach(i0 => { if(usada.has(i0)) return; const x = lista[i0]; let p0 = x.pr; if(!impar(kp(ini(p0))) && impar(kp(fin(p0)))) p0 = invertir(p0);
+        const seg = [p0], ks = [x.k]; usada.add(i0); const v0 = kp(ini(p0)); let v = kp(fin(p0)), guard = 0;
+        let cur = i0; const vs = [v0, v];
+        while(v !== v0 && guard++ < 100000){
+          // en un vértice que tocan dos contornos (dos piezas pegadas) sigue por la misma cara o por una vecina (que comparte arista)
+          const cand = (porV.get(v) || []).filter(j => !usada.has(j) && lista[j].k !== lista[cur].k); if(!cand.length) break;
+          const cc = lista[cur].cara, pz = j => lista[j].cara === cc ? 2 : (ady.get(cc) || new Set()).has(lista[j].cara) ? 1 : 0, j = cand.reduce((b, j) => pz(j) > pz(b) ? j : b, cand[0]);
+          usada.add(j); cur = j; let pr = lista[j].pr; if(kp(ini(pr)) !== v) pr = invertir(pr); seg.push(pr); ks.push(lista[j].k); v = kp(fin(pr)); vs.push(v); }
+        if(v !== v0){ out.push({segs: seg, keys: new Set(ks), cerrado: false}); return; }
+        // si el lazo pasa dos veces por un mismo vértice (dos cortes que se tocan en un punto: la punta de una pieza y la de la
+        // siguiente, con un puente entre las dos), se parte en lazos simples, como TubesT
+        const st = [], pos = new Map();
+        for(let i = 0; i < seg.length; i++){ const w = vs[i];
+          if(pos.has(w)){ const cyc = st.splice(pos.get(w)); cyc.forEach(e => pos.delete(e.v)); out.push({segs: cyc.map(e => e.s), keys: new Set(cyc.map(e => e.k)), cerrado: true}); }
+          pos.set(w, st.length); st.push({v: w, s: seg[i], k: ks[i]}); }
+        out.push({segs: st.map(e => e.s), keys: new Set(st.map(e => e.k)), cerrado: true}); });
+      return out;
+    }
+    const LE = lazos(bordeExt), LI = lazos(bordeInt);
+    const abiertos = LE.filter(l => !l.cerrado).length; if(opts.debug) Object.assign(opts.debug, {ar, LE, bordeExt});
+    // pareja interior: el lazo interior que comparte más caras de pared con el exterior
+    const paredDe = new Map(); [...ar.values()].forEach(x => x.caras.forEach(ci => { if(cs[ci].tipo !== 'pared') return; if(!paredDe.has(x.k)) paredDe.set(x.k, new Set()); paredDe.get(x.k).add(ci); }));
+    const carasDe = l => { const s = new Set(); l.keys.forEach(k => (paredDe.get(k) || []).forEach(ci => s.add(ci))); return s; };
+    LI.forEach(l => l.paredes = carasDe(l));
+    const usadoI = new Set();
+    LE.forEach(l => { const pw = carasDe(l); let best = null, bn = 0; LI.forEach((li, j) => { if(usadoI.has(j)) return; let n = 0; li.paredes.forEach(ci => { if(pw.has(ci)) n++; }); if(n > bn){ bn = n; best = j; } }); if(best != null){ usadoI.add(best); l.inner = LI[best]; } });
+    // clasificación y sentido
+    const pts = l => l.segs.flatMap(pr => muestras(pr, 6).slice(0, -1));
+    const giroZ = P => { let s = 0; for(let i = 0; i < P.length; i++){ const p = P[i], q = P[(i + 1) % P.length]; let d = Math.atan2(q[1], q[0]) - Math.atan2(p[1], p[0]); while(d > PI) d -= 2*PI; while(d < -PI) d += 2*PI; s += d; } return s; };
+    const area = (P, nrm) => { let A = [0, 0, 0]; for(let i = 0; i < P.length; i++){ const p = P[i], q = P[(i + 1) % P.length]; A = [A[0] + p[1]*q[2] - p[2]*q[1], A[1] + p[2]*q[0] - p[0]*q[2], A[2] + p[0]*q[1] - p[1]*q[0]]; } return A[0]*nrm[0] + A[1]*nrm[1] + A[2]*nrm[2]; };
+    const voltear = l => { l.segs = l.segs.slice().reverse().map(invertir); };
+    const formas = [];
+    LE.forEach(l => { const P = pts(l), g = giroZ(P);
+      if(Math.abs(g) > PI){ l.code = 34; l.n = [0, 0, 0]; if(g > 0) voltear(l); if(l.inner && giroZ(pts(l.inner)) > 0) voltear(l.inner); }
+      else { const cara = [[0, a, [1, 0, 0]], [0, -a, [-1, 0, 0]], [1, b, [0, 1, 0]], [1, -b, [0, -1, 0]]].find(([k, v]) => !redondo && P.every(p => Math.abs(p[k] - v) < tol));
+        if(cara){ l.code = 64; l.n = cara[2]; if(area(P, l.n) < 0) voltear(l); if(l.inner && area(pts(l.inner), l.n) < 0) voltear(l.inner); } else { l.code = 0; l.n = [0, 0, 0]; } }
+      // inicio del corte: a la mitad de la recta más larga (en el desprendimiento, la de la cara X+); si no hay rectas, a la mitad del primer tramo
+      const lens = l.segs.map(pr => pr.k === 'L' ? len(sub(pr.b, pr.a)) : 0); let k = -1;
+      if(l.code === 34) k = l.segs.findIndex(pr => pr.k === 'L' && Math.abs(pr.a[0] - a) < tol && Math.abs(pr.b[0] - a) < tol);
+      if(k < 0 && Math.max(...lens) > 0) k = lens.indexOf(Math.max(...lens)); l.st = (k < 0 ? 0 : k) + 0.5;
+      // como TubesT: los barrenos de menos de 3 mm van sin contorno interior
+      const ext3 = [0, 1, 2].map(k => Math.max(...P.map(p => p[k])) - Math.min(...P.map(p => p[k]))); if(Math.max(...ext3) < 3) delete l.inner;
+      const zs = P.map(p => p[2]); l.z0 = Math.min(...zs); l.z1 = Math.max(...zs); const cx = P.reduce((s, p) => s + p[0], 0)/P.length, cy = P.reduce((s, p) => s + p[1], 0)/P.length; l.ang = Math.atan2(cy, cx);
+      formas.push(l); });
+    // un mismo contorno no se repite (dos piezas pegadas comparten el corte que las separa)
+    const firmas = new Set(), unicos = formas.filter(l => { const f = [...l.keys].sort().join('#'); if(firmas.has(f)) return false; firmas.add(f); return true; });
+    // orden de corte a lo largo del tubo. Un desprendimiento (34) se ordena por donde termina (z1): así todo lo de su pieza, también
+    // un barreno dentro de la ranura abierta de la punta, se corta antes de soltarla (el choque de GW1 del 3-dic). Lo demás, por donde empieza
+    const kz = l => l.code === 34 ? l.z1 : l.z0;
+    unicos.sort((p, q) => kz(p) - kz(q) || (p.code === 34) - (q.code === 34) || p.ang - q.ang);
+    const cortes = unicos.filter(l => l.code === 34);
+    // cortes de las dos puntas del tramo: el que toca z = 0 y el que toca z = L (la punta puede traer ranura o forma: no tiene que ser recto)
+    const A0 = cortes.filter(l => l.z0 < tol).sort((p, q) => p.z1 - q.z1)[0], B0 = cortes.filter(l => l.z1 > L - tol).sort((p, q) => q.z0 - p.z0)[0];
+    if(!A0 || !B0){ const e = new Error('No encontré el corte de las dos puntas del tramo'); e.diag = {L, lazos: LE.length, abiertos, codigos: formas.map(l => l.code + '@' + l.z0.toFixed(1) + '-' + l.z1.toFixed(1) + (l.cerrado ? '' : '(abierto)')), A0: !!A0, B0: !!B0}; throw e; }
+    // el corte A va primero y el B al final de los cortes
+    const orden = [A0].concat(unicos.filter(l => l !== A0 && l !== B0), [B0]);
+    // orillas (aristas del tubo, no se cortan) con su pareja interior
+    const orillas = orExt.map(x => ({pr: x.pr, z0: Math.min(x.pr.a[2], x.pr.b[2]), ang: Math.atan2(x.pr.a[1], x.pr.a[0])})).sort((p, q) => p.z0 - q.z0 || p.ang - q.ang);
+    const libresI = orInt.map(x => x.pr);
+    // pareja interior: la arista interior de la misma esquina y del mismo lado que más se traslapa a lo largo (como TubesT, que las
+    // empareja aunque no midan lo mismo)
+    orillas.forEach(o => { let best = -1, bd = 0; libresI.forEach((pr, j) => { if(!pr) return; const za = [Math.min(pr.a[2], pr.b[2]), Math.max(pr.a[2], pr.b[2])], zb = [Math.min(o.pr.a[2], o.pr.b[2]), Math.max(o.pr.a[2], o.pr.b[2])];
+      if(Math.sign(pr.a[0]) !== Math.sign(o.pr.a[0]) || Math.sign(pr.a[1]) !== Math.sign(o.pr.a[1])) return;
+      const ladoO = Math.abs(Math.abs(o.pr.a[0]) - a) < tol ? 'X' : 'Y', ladoI = Math.abs(Math.abs(pr.a[0]) - (a - t)) < tol ? 'X' : 'Y'; if(ladoO !== ladoI) return;
+      const tras = Math.min(za[1], zb[1]) - Math.max(za[0], zb[0]); if(tras > bd){ bd = tras; best = j; } });
+      if(best >= 0){ let pr = libresI[best]; if(Math.sign(pr.b[2] - pr.a[2]) !== Math.sign(o.pr.b[2] - o.pr.a[2])) pr = invertir(pr); o.inner = pr; libresI[best] = null; } });
+    const forma = !redondo && Math.abs(a - b) < 0.01 ? 'Square' : redondo ? 'Circle' : 'Rect';
+    return {seccion: {forma, a, b, t, Ro, Ri}, L, cortes: orden, orillas, info: {caras: cs.length, ext: cs.filter(c => c.tipo === 'ext').length, int: cs.filter(c => c.tipo === 'int').length, pared: cs.filter(c => c.tipo === 'pared').length, lazosExt: LE.length, lazosInt: LI.length, abiertos, repetidos: formas.length - unicos.length, sinInterior: orden.filter(l => !l.inner).length}};
+  }
+
+  /* ---------- escritura ---------- */
+  const TECH = '<?xml version="1.0" encoding="utf-8"?>\r\n<Technical Handle="2">\r\n\t<Channels>\r\n\t\t<AlwaysOn ChannelPort="255">\r\n\t\t\t<SeekCenterParam FIsDirectFollow="0" FileThickness="0" CckClampMode1="0" CckClamptorque1="0" CckClampDirectSpd1="0" CckClampGradSpd1="0" CckClampGap1="0" CckLoosenSpd1="0" CckLoosenPos1="0" CckClampMode2="0" CckClamptorque2="0" CckClampDirectSpd2="0" CckClampGradSpd2="0" CckClampGap2="0" CckLoosenSpd2="0" CckLoosenPos2="0" CckClampMode3="0" CckClamptorque3="0" CckClampDirectSpd3="0" CckClampGradSpd3="0" CckClampGap3="0" CckLoosenSpd3="0" CckLoosenPos3="0"/>\r\n\t\t</AlwaysOn>\r\n\t\t<Channel ParamFlag="260"/>\r\n\t\t<Channel ChannelPort="1" ParamFlag="768" IsEmptyTech="true"/>\r\n' +
+    Array.from({length: 14}, (_, i) => '\t\t<Channel ChannelPort="' + (i + 2) + '"/>\r\n').join('') + '\t</Channels>\r\n</Technical>\r\n';
+  const XH = '<?xml version="1.0" encoding="utf-8"?>\r\n';
+  const fnum = v => { let s = String(+(+v).toFixed(4)); if(s.startsWith('0.')) s = s.slice(1); return s; };
+  const hex2b = h => new Uint8Array(h.match(/../g).map(x => parseInt(x, 16)));
+  function seg3(w, pr){
+    if(pr.k === 'L'){ w.blk('Line3D', 1, () => w.u32(0)); w.blk('Line3D', 1); w.blk('Curve3D', 1, () => w.u32(0)); w.blk('Line3D', 1, () => { w.u32(0); w.v3(pr.a); w.v3(sub(pr.b, pr.a)); }); }
+    else { w.blk('Spline3D', 1); w.blk('Spline3D', 1); w.blk('Curve3D', 1, () => w.u32(0));
+      w.blk('Spline3D', 1, () => { w.u32(0); w.u32(pr.cp.length); w.u32(pr.dg); w.u32(pr.kn.length); w.u32(0); pr.kn.forEach(v => w.f64(v)); pr.cp.forEach((p, i) => { w.v3(p); w.f64(pr.w[i]); }); }); }
+  }
+  function comp3(w, segs){ return w.obj('TGeCompositeCurve3D', () => { w.blk('CompositeCurve3D', 1, () => w.u32(0)); w.blk('Curve3D', 1, () => w.u32(0)); w.blk('CompositeCurve3D', 1, () => { w.u32(0); w.u32(segs.length); }); segs.forEach(pr => seg3(w, pr)); }); }
+  function linea3(w, pr){ return w.obj('TGeLine3D', () => { w.blk('Line3D', 1, () => w.u32(0)); w.blk('Curve3D', 1, () => w.u32(0)); w.blk('Line3D', 1, () => { w.u32(0); w.v3(pr.a); w.v3(sub(pr.b, pr.a)); }); }); }
+  function seccion2D(w, s){
+    if(s.forma === 'Circle') return w.obj('TGeCircularArc2D', () => { w.blk('CircularArc2D', 1); w.blk('CircularArc2D', 1, () => { w.v2([0, 0]); w.f64(s.a); w.f64(0); w.f64(2*PI); w.u32(0); }); });
+    const {a, b, Ro: R} = s, L = (p, v) => ({L: [p, v]}), A = (c, st) => ({A: [c, st]});
+    const top = [L([a - R, b], [-2*(a - R), 0]), A([-(a - R), b - R], PI/2), L([-a, b - R], [0, -2*(b - R)]), A([-(a - R), -(b - R)], PI), L([-(a - R), -b], [2*(a - R), 0]), A([a - R, -(b - R)], 3*PI/2), L([a, -(b - R)], [0, 2*(b - R)]), A([a - R, b - R], 0)];
+    const segs = s.forma === 'Square' ? top : top.slice(6).concat(top.slice(0, 6));
+    return w.obj('TGeCompositeCurve2D', () => { w.blk('CompositeCurve2D', 1, () => w.u32(0)); w.blk('CompositeCurve2D', 1, () => w.u32(segs.length));
+      segs.forEach(sg => { if(sg.L){ w.blk('Line2D', 1, () => w.u32(0)); w.blk('Line2D', 1); w.blk('Line2D', 1, () => { w.v2(sg.L[0]); w.v2(sg.L[1]); }); }
+        else { w.blk('CircularArc2D', 1); w.blk('CircularArc2D', 1); w.blk('CircularArc2D', 1, () => { w.v2(sg.A[0]); w.f64(R); w.f64(sg.A[1]); w.f64(PI/2); w.u32(0); }); } }); });
+  }
+  async function zzx(text, opts){
+    opts = opts || {}; const md = modelo(text, opts), s = md.seccion, fecha = opts.fecha || new Date();
+    const p2 = v => String(v).padStart(2, '0'), ymd = fecha.getFullYear() + p2(fecha.getMonth() + 1) + p2(fecha.getDate()), hms = p2(fecha.getHours()) + ':' + p2(fecha.getMinutes()) + ':' + p2(fecha.getSeconds());
+    const formas = md.cortes.map(l => ({cut: 1, code: l.code, n: l.n, st: l.st, geo: l.segs, inner: l.inner && l.inner.segs})).concat(md.orillas.map(o => ({cut: 0, code: 0, n: [0, 0, 0], st: 0, linea: o.pr, innerLinea: o.inner})));
+    formas.forEach((f, i) => f.h = 1004 + i);
+    // LiteGeos
+    const lite = B.archivo(w => { seccion2D(w, s); formas.forEach(f => { if(f.cut){ f.ga = comp3(w, f.geo); if(f.inner) f.ia = comp3(w, f.inner); } else { f.ga = linea3(w, f.linea); if(f.innerLinea) f.ia = linea3(w, f.innerLinea); } }); });
+    const shp = B.archivo(w => formas.forEach(f => { f.da = w.obj('TGksGeoCurve', () => { w.blk('Object', 1, () => { w.u32(0); w.u32(f.h); }); w.blk('Shape', 1, () => { w.u32(0); w.u32(f.cut); w.u32(0); w.u32(0); });
+      w.blk('Curve', 4, () => { w.u32(0); w.u32(0); w.f64(f.st); w.i32(f.code); w.v3(f.n); for(let k = 0; k < 7; k++) w.u32(0); w.f64(-1); w.f64(-1); w.u32(0); w.u32(0); w.u32(0); w.i32(-1); w.u32(0); }); }, new Uint8Array(8)); }));
+    let segAt = 0; const segs = B.archivo(w => { w.obj('TGksTubeSegments', () => { w.blk('Object', 1, () => { w.u32(0); w.u32(5); }); w.blk('TubeSegments', 1, () => { w.f64(1); w.u32(0); w.u32(0); }); });
+      segAt = w.obj('TGksTubeSegment', () => { w.blk('Object', 1, () => { w.u32(0); w.u32(1001); }); w.blk('TubeSegment', 1, () => { w.u32(0); w.u32(0); w.v3([1, 0, 0]); w.v3([0, 1, 0]); w.v3([0, 0, 1]); w.v3([0, 0, 0]); w.u32(0); w.u32(0); w.u32(0); w.i32(-1); w.u32(0); }); }); });
+    const curv = B.archivo(w => { if(s.forma === 'Square') w.obj('TRvSquareSection', () => { w.blk('Square', 2, () => { w.u32(0); w.u32(0); }); w.blk('Square', 2, () => { w.u32(0); w.f64(s.Ro); w.f64(2*s.a); }); });
+      else if(s.forma === 'Rect') w.obj('TRvRectSection', () => { w.blk('Rect', 2, () => w.u32(0)); w.blk('Rect', 2, () => { w.f64(2*s.a); w.f64(2*s.b); w.f64(s.Ro); }); });
+      else w.obj('TRvCircleSection', () => { w.blk('Circle', 2, () => { w.u32(0); w.u32(0); }); w.blk('Circle', 1, () => { w.u32(0); w.f64(s.a); }); }); });
+    const por = B.archivo(w => w.obj('TGksDocPortion', () => { w.blk('Object', 1, () => { w.u32(0); w.u32(4); }); w.blk('DocPortion', 1, () => { w.u32(0); w.v3([-s.a, -s.b, 0]); w.v3([s.a, s.b, md.L]); w.u32(0); w.v3([0, 0, 0]); }); }));
+    const M5 = b => B.md5(b).toUpperCase(), seed = 1004 + formas.length;
+    const xSeg = XH + '<Segments>\r\n\t<TubeSegment Name="' + ymd + 'A" DataAddr="' + segAt + '" Handle="1001" CutOffA="' + formas[0].h + '" CutOffB="' + formas[md.cortes.length - 1].h + '">\r\n' +
+      '\t\t<CrossSection SectionClass="' + s.forma + '" ThickNess="' + fnum(s.t) + '" DataAddr="4096">\r\n\t\t\t<Geometry Class="' + (s.forma === 'Circle' ? 'CircularArc2D' : 'CompositeCurve2D') + '" GeoAddr="4096"/>\r\n\t\t</CrossSection>\r\n\t\t<Shapes>\r\n' +
+      formas.map(f => '\t\t\t<GeoCurve Handle="' + f.h + '"/>\r\n').join('') + '\t\t</Shapes>\r\n\t</TubeSegment>\r\n\t<MD5>' + M5(segs) + '</MD5>\r\n</Segments>\r\n';
+    const cls = f => f.cut ? 'CompositeCurve3D' : 'Line3D';
+    const xShp = XH + '<Shapes>\r\n' + formas.map(f => '\t<GeoCurve Class="GeoCurve" Handle="' + f.h + '" DataAddr="' + f.da + '">\r\n\t\t<Geometry Class="' + cls(f) + '" GeoAddr="' + f.ga + '"/>\r\n' + (f.ia ? '\t\t<InnerGeometry Class="' + cls(f) + '" GeoAddr="' + f.ia + '"/>\r\n' : '') + '\t</GeoCurve>\r\n').join('') + '\t<MD5>' + M5(shp) + '</MD5>\r\n</Shapes>\r\n';
+    const xPor = XH + '<Portions>\r\n\t<DocPortion Handle="4" DataAddr="4096">\r\n\t\t<PackSegments DataAddr="4096">\r\n\t\t\t<WorkSeq>\r\n\t\t\t\t<Seg Handle="1001"/>\r\n\t\t\t</WorkSeq>\r\n\t\t\t<TubeSegment Handle="1001"/>\r\n\t\t</PackSegments>\r\n\t</DocPortion>\r\n\t<MD5>' + M5(por) + '</MD5>\r\n</Portions>\r\n';
+    const xMd = (tag, b) => XH + '<' + tag + '>\r\n\t<MD5>' + M5(b) + '</MD5>\r\n</' + tag + '>\r\n';
+    const xLay = XH + '<Layers Handle="8"/>\r\n', xVp = XH + '<Viewports Handle="7" Active="1">\r\n\t<VPort Handle="' + seed + '" Name="1">\r\n\t\t<ViewWidth>500</ViewWidth>\r\n\t\t<ViewHeight>500</ViewHeight>\r\n\t\t<Translation X="-250" Y="-250"/>\r\n\t\t<ZoomCoeff>1</ZoomCoeff>\r\n\t</VPort>\r\n</Viewports>\r\n';
+    const autor = opts.autor || 'LaserTubo', equipo = opts.equipo || 'IGS-LASER-TUBO';
+    const xRoot = XH + '<PackData DocType="NestResults3D" FileVer="65542">\r\n\t<MetaData>\r\n\t\t<Title>CypTube Document</Title>\r\n\t\t<Author>' + autor + '</Author>\r\n\t\t<SaveApp>Tubest</SaveApp>\r\n\t\t<SaveAppVer>7.1.27.1</SaveAppVer>\r\n\t\t<SaveTime>' + fecha.getFullYear() + '-' + p2(fecha.getMonth() + 1) + '-' + p2(fecha.getDate()) + ' ' + hms + '</SaveTime>\r\n\t</MetaData>\r\n\t<Header DefaultChannel="1" HandleSeed="' + seed + '"/>\r\n\t<Technical Handle="2"/>\r\n\t<Viewports Handle="7"/>\r\n\t<Layers Handle="8"/>\r\n\t<Portions Handle="3"/>\r\n</PackData>\r\n';
+    const iso = fecha.getFullYear() + '-' + p2(fecha.getMonth() + 1) + '-' + p2(fecha.getDate()) + 'T' + hms + 'Z';   // TubesT pone la hora local con «Z»
+    const xInfo = XH + '<PackData>\r\n\t<DocVersion Major="1"/>\r\n\t<Application AppName="Tubest" AppVer="7.1.27.1"/>\r\n\t<SavedBy User="' + autor + '" UserLangID="2058" Computer="' + equipo + '" SysLangID="1033" SaveTime="' + iso + '"/>\r\n</PackData>\r\n';
+    const enc = new TextEncoder(), T = s2 => enc.encode(s2), sg = b => hex2b(B.md5(b));
+    const carpeta = (n, xml, bin) => { const x = T(xml); return [{name: n + '/', data: null}].concat(bin ? [{name: n + '/data.bin', data: bin}] : [], [{name: n + '/content.xml', data: x}, {name: n + '/sign', data: sg(x)}]); };
+    const ents = [{name: 'info.xml', data: T(xInfo)}, {name: 'content.xml', data: T(xRoot)}]
+      .concat(carpeta('Segments', xSeg, segs), carpeta('Curves', xMd('Curves', curv), curv), carpeta('Technical', TECH), carpeta('LiteGeos', xMd('LiteGeos', lite), lite), carpeta('Layers', xLay), carpeta('Portions', xPor, por), carpeta('Shapes', xShp, shp), carpeta('Viewports', xVp), [{name: 'sign', data: sg(curv)}]);
+    return {blob: await B.zip(ents, fecha), modelo: md, archivos: ents, formas};
+  }
+  return {modelo, zzx, evalN, TECH};
+})();
+
 
 /* ===== Optimizador de múltiples de tubular (1D) y consumos reales ===== */
 const OPT = (() => {
@@ -2583,31 +2966,52 @@ async function igsTramo(bar, label){
 }
 /* tramo de un dibujo completo (MULTIPLE de Ingeniería): se entrega el IGS original, así se reutiliza su alta en TubesT */
 const esCompleto = bar => bar.completo || (bar.piezas.length > 0 && bar.piezas.every(p => p.completo) && new Set(bar.piezas.map(p => p.fileId)).size === 1);
-async function descargarTramo(bar, label, registrar){
-  // antes de bajar: las piezas se orientan solas con la costura del lote (2026-12-01); solo si no se puede, se pregunta
+/* antes de bajar un tramo (IGS o .zzx): volteadas de punta a punta las piezas que tienen un barreno dentro del corte de su extremo
+   derecho (secuencia de corte) y orientadas solas con la costura del lote (2026-12-01). false = la cara A quedó sobre la costura */
+async function prepararTramo(bar){
   const gB = S.res && S.res.grupos.find(g => g.bars.includes(bar)) || null;
-  // y antes que eso, volteadas de punta a punta las que tienen un barreno dentro del corte de su extremo derecho (secuencia de corte)
   await asegurarVolteo([bar]);
   await orientarAuto({maq: bar.maquina || (gB && gB.maquina) || '', tipo: bar.tipo || (gB && gB.tipo) || ''});
-  if(!costuraOk(bar)) return;   // cara A sobre la costura del lote: se avisa antes de cortar
+  return costuraOk(bar);   // cara A sobre la costura del lote: se avisa antes de cortar
+}
+/* IGS que sale de un tramo: el que arma la plataforma o, si es un dibujo completo, el original (girado, si se giró) */
+async function igsDeTramo(bar, label){
+  await esperarCarpeta();
+  if(!esCompleto(bar)) return {nombre: bar.id + '.igs', txt: await igsTramo(bar, label)};
+  const p0 = bar.piezas[0], f = S.lib.find(x => x.id === p0.fileId) || await igsSuelto(p0), txt = await textoDe(f), k = bar.piezas.length, rot = normRot(p0.rot);   // igsSuelto también busca por ruta
+  if(!rot) return {nombre: f.name.replace(/\.gz$/i, ''), txt, completo: k};
+  // girado: ya no es el dibujo que se dio de alta; se arma el mismo IGS girado sobre el eje del tubo
+  const md = f.p.med || p0.med, a = IGES.analyze(txt, md ? [md.a, md.b] : null); if(!a.ok) throw new Error(p0.pieza + ': ' + a.error);
+  if(!a.combinable) throw new Error(p0.pieza + ': tiene entidades no soportadas (' + Object.keys(a.unsup).join(', ') + ')');
+  const nom = f.name.replace(/\.gz$/i, '').replace(/\.(igs|iges)$/i, '') + ` GIRADO ${rot}.igs`;
+  return {nombre: nom, txt: IGES.combine([{model: a.model, M: girarM(IGES.placement(a, 0), rot)}], {maxCoord: Math.max(a.len, 1), file: nom, product: bar.id, title: `${bar.id} ${nom}`.slice(0, 72)}), completo: k, girado: rot};
+}
+const vecesTxt = k => `córtalo ${k} ${k === 1 ? 'vez' : 'veces'}`;
+async function descargarTramo(bar, label, registrar){
+  if(!(await prepararTramo(bar))) return;
   try{
-    await esperarCarpeta();
-    if(esCompleto(bar)){
-      const p0 = bar.piezas[0], f = S.lib.find(x => x.id === p0.fileId) || await igsSuelto(p0), txt = await textoDe(f), k = bar.piezas.length, rot = normRot(p0.rot);   // igsSuelto también busca por ruta
-      if(rot){
-        // girado: ya no es el dibujo que se dio de alta; se arma el mismo IGS girado sobre el eje del tubo
-        const md = f.p.med || p0.med, a = IGES.analyze(txt, md ? [md.a, md.b] : null); if(!a.ok) throw new Error(p0.pieza + ': ' + a.error);
-        if(!a.combinable) throw new Error(p0.pieza + ': tiene entidades no soportadas (' + Object.keys(a.unsup).join(', ') + ')');
-        const nom = f.name.replace(/\.gz$/i, '').replace(/\.(igs|iges)$/i, '') + ` GIRADO ${rot}.igs`;
-        dl(nom, IGES.combine([{model: a.model, M: girarM(IGES.placement(a, 0), rot)}], {maxCoord: Math.max(a.len, 1), file: nom, product: bar.id, title: `${bar.id} ${nom}`.slice(0, 72)}), 'application/iges');
-        toast(`${nom}: girado ${rot}° · córtalo ${k} ${k === 1 ? 'vez' : 'veces'}. Es otro dibujo: dalo de alta en TubesT (no uses el .zzx del original)`, 'wa');
-      } else {
-        dl(f.name.replace(/\.gz$/i, ''), txt, 'application/iges');
-        toast(`${f.name}: dibujo completo · córtalo ${k} ${k === 1 ? 'vez' : 'veces'} en este tramo (usa su .zzx si ya está dado de alta)`, 'in');
-      }
-    } else { toast('Armando IGS de ' + bar.id + '…', 'in'); const txt = await igsTramo(bar, label); dl(bar.id + '.igs', txt, 'application/iges'); }
+    if(!esCompleto(bar)) toast('Armando IGS de ' + bar.id + '…', 'in');
+    const r = await igsDeTramo(bar, label);
+    dl(r.nombre, r.txt, 'application/iges');
+    if(r.girado) toast(`${r.nombre}: girado ${r.girado}° · ${vecesTxt(r.completo)}. Es otro dibujo: dalo de alta en TubesT (no uses el .zzx del original)`, 'wa');
+    else if(r.completo) toast(`${r.nombre}: dibujo completo · ${vecesTxt(r.completo)} en este tramo (usa su .zzx si ya está dado de alta)`, 'in');
     if(registrar) await iniciarVarios(Array.isArray(registrar) ? registrar : [bar.id]); }
   catch(e){ toast(e.message, 'er'); }
+}
+/* .zzx del tramo (en prueba, Leonardo 2026-12-08): el mismo IGS que baja «⬇ IGS», convertido al archivo de TubesT para abrirlo
+   sin darlo de alta. Mismo nombre que el IGS. No cambia el estado del tramo. Lo bajan Programador e Ingeniero */
+const zzxOk = () => !esOperador() && (esProgramador() || (S.cuenta && S.cuenta.rol === 'ingeniero'));
+async function descargarZZX(bar, label){
+  if(!(await prepararTramo(bar))) return;
+  try{
+    toast('Armando .zzx de ' + bar.id + '…', 'in');
+    const r = await igsDeTramo(bar, label), z = await ZZXG.zzx(r.txt), nom = r.nombre.replace(/\.(igs|iges)$/i, '') + '.zzx';
+    const s = z.modelo.seccion, mm = v => +(+v).toFixed(2), info = z.modelo.info;
+    dl(nom, z.blob, 'application/octet-stream');
+    const med = s.forma === 'Circle' ? 'Ø' + mm(2*s.a) : mm(2*s.a) + '×' + mm(2*s.b);
+    toast(`${nom}: ${med} pared ${mm(s.t)} · ${z.modelo.cortes.length} cortes${r.completo ? ' · ' + vecesTxt(r.completo) : ''}. Ábrelo en TubesT y revísalo antes de cortar` +
+      (info.abiertos ? ` · ⚠ ${info.abiertos} contorno${info.abiertos === 1 ? '' : 's'} abierto${info.abiertos === 1 ? '' : 's'}: revísalo contra el IGS` : ''), info.abiertos ? 'wa' : 'ok');
+  }catch(e){ toast('No se pudo armar el .zzx de ' + bar.id + ': ' + e.message, 'er'); }
 }
 /* ======================= Dibujo de las piezas (barrenos, ranuras y cortes) ======================= */
 /* geometría de cada IGS, leída una sola vez: sirve para dibujar la pieza dentro de la barra y para el visor del tramo */
@@ -3686,7 +4090,7 @@ function renderMult(){
       if(ep && S.opOcultar && ep.e === 'Cortado') return '';
       const arr = !R.aprobado && prog && !g.completo && !x.b.solo;   // se arrastra sobre otro tramo para juntarlos (2026-11-26)
       return `<div class="bar" style="${ep && ep.e === 'Cortado' ? 'opacity:.6' : ''}"${arr ? ` draggable="true" data-arr="${ref}" title="Arrastra este tramo sobre otro del mismo tubular y máquina: si cabe, se juntan; si no, se rellenan los sobrantes con piezas de stock"` : ''}><div class="barhd">${tramosTxt(x.ids, R.id)} ${vecesChip(x.n)}${zonaBar(x.b).ext ? ' ' + badge('in', 'Con extensión') : ''}${ep ? ' ' + ep.html : ''} ${pieBar(x.b)}${ep ? ep.recs : ''}${chipsCostura(x.b, g)}<span style="flex:1"></span>
-      <button data-ver="${ref}" title="Ver el tramo con el dibujo de cada pieza (barrenos, ranuras y cortes), con zoom">🔍 Ver</button>${espHtml(x.bars)}<button data-igs="${ref}" title="IGS con las piezas acomodadas a lo largo del tubo${ep ? ' (solo lo baja: el estado lo marca la PC de la máquina)' : ''}">⬇ IGS</button>${comBtn(R, x)}<button data-hoja="${ref}" title="Hoja de corte de este múltiple">🖨</button>${ep && ep.enP && prog ? `<button class="pri" data-mfin="${ref}" title="Marca como cortado${x.n > 1 ? 's los tramos en proceso' : ''}, por si el operador no lo cerró">■ Terminar</button>` : ''}</div>${svgBar(x.b, col, {op: true, ops: x.ops, rutas: x.rutas})}${comPanel(R, x)}</div>`; }).join('')}
+      <button data-ver="${ref}" title="Ver el tramo con el dibujo de cada pieza (barrenos, ranuras y cortes), con zoom">🔍 Ver</button>${espHtml(x.bars)}<button data-igs="${ref}" title="IGS con las piezas acomodadas a lo largo del tubo${ep ? ' (solo lo baja: el estado lo marca la PC de la máquina)' : ''}">⬇ IGS</button>${zzxOk() ? `<button data-zzx="${ref}" title="En prueba: el mismo múltiple en archivo .zzx de TubesT, para abrirlo en TubesT / TubePro sin darlo de alta. Revísalo contra el IGS antes de cortar. No cambia el estado del tramo">⬇ ZZX</button>` : ''}${comBtn(R, x)}<button data-hoja="${ref}" title="Hoja de corte de este múltiple">🖨</button>${ep && ep.enP && prog ? `<button class="pri" data-mfin="${ref}" title="Marca como cortado${x.n > 1 ? 's los tramos en proceso' : ''}, por si el operador no lo cerró">■ Terminar</button>` : ''}</div>${svgBar(x.b, col, {op: true, ops: x.ops, rutas: x.rutas})}${comPanel(R, x)}</div>`; }).join('')}
     ${g.largas.length ? `<p style="color:var(--er)" class="sm">Más largas que el tramo: ${[...new Set(g.largas.map(p => p.pieza + ' (' + p.ruta + ')'))].map(esc).join(', ')}</p>` : ''}</details>`).join('') || `<div class="card empty">${esc(MQ)} no tiene tramos en este programa.</div>`}
   ${S.fuera.length ? fueraHtml(MQ) : ''}`;
   bindMult();
@@ -3782,6 +4186,7 @@ function bindMult(){
   if($('mAbrir')) $('mAbrir').onclick = () => el.querySelectorAll('details[data-gk]').forEach(d => d.open = true);
   if($('mCerrar')) $('mCerrar').onclick = () => el.querySelectorAll('details[data-gk]').forEach(d => d.open = false);
   el.querySelectorAll('[data-igs]').forEach(b => b.onclick = () => { const [gi, bi] = b.dataset.igs.split('|').map(Number), g = S.res.grupos[gi]; descargarTramo(g.bars[bi], g.label, false); });
+  el.querySelectorAll('[data-zzx]').forEach(b => b.onclick = () => { const [gi, bi] = b.dataset.zzx.split('|').map(Number), g = S.res.grupos[gi]; descargarZZX(g.bars[bi], g.label); });
   el.querySelectorAll('[data-hoja]').forEach(b => b.onclick = () => { const [gi, bi] = b.dataset.hoja.split('|').map(Number), g = S.res.grupos[gi], x = agrupar(g.bars).find(x => x.b === g.bars[bi]);
     hojaCorte(x && x.n > 1 ? x.n + ' tramos iguales' : 'Tramo ' + g.bars[bi].id, x ? x.bars : [g.bars[bi]]); });
   el.querySelectorAll('[data-ver]').forEach(b => b.onclick = () => { const [gi, bi] = b.dataset.ver.split('|').map(Number), g = S.res.grupos[gi], b0 = g.bars[bi], x = agrupar(g.bars).find(x => x.b === b0);
