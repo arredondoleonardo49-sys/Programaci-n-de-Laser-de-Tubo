@@ -2999,7 +2999,8 @@ async function descargarTramo(bar, label, registrar){
   catch(e){ toast(e.message, 'er'); }
 }
 /* .zzx del tramo (en prueba, Leonardo 2026-12-08): el mismo IGS que baja «⬇ IGS», convertido al archivo de TubesT para abrirlo
-   sin darlo de alta. Mismo nombre que el IGS. No cambia el estado del tramo. Lo bajan Programador e Ingeniero */
+   sin darlo de alta. Mismo nombre que el IGS. No cambia el estado del tramo. Lo bajan Programador e Ingeniero en Múltiples de corte
+   y el operador en su pantalla (Leonardo, 2026-12-08) */
 const zzxOk = () => !esOperador() && (esProgramador() || (S.cuenta && S.cuenta.rol === 'ingeniero'));
 async function descargarZZX(bar, label){
   if(!(await prepararTramo(bar))) return;
@@ -4010,7 +4011,7 @@ function renderMultOperador(){
     ${GA[k].map((x, xi) => { const ep = estadoPiso(x), ref = gi + '|' + xi;
       if(S.opOcultar && ep.e === 'Cortado') return '';
       return `<div class="bar" style="${ep.e === 'Cortado' ? 'opacity:.6' : ''}"><div class="barhd">${tramosTxt(x.ids, R.id)} ${vecesChip(x.n)}${zonaBar(x.b).ext ? ' ' + badge('in', 'Con extensión') : ''} ${ep.html} ${pieBar(x.b)}${ep.recs}${chipsCostura(x.b, g)}<span style="flex:1"></span>
-      <button data-ver="${ref}" title="Ver el tramo con el dibujo de cada pieza, con zoom">🔍 Ver</button>${espHtml(x.bars)}${ep.pend ? `<button data-opigs="${ref}" class="${ep.enP ? '' : 'pri'}" title="Baja el IGS y marca En proceso en ${esc(maq)} ${x.n > 1 ? 'los ' + ep.pend + ' tramos iguales que faltan' : 'el tramo'}">⬇ IGS</button>` : ep.enP ? `<button data-opigs2="${ref}" title="Vuelve a bajar el IGS de este múltiple, con los giros que tenga ahora (por ejemplo, después de girar una pieza). No cambia el estado">⬇ IGS otra vez</button>` : ''}${ep.enP ? `<button class="pri" data-opfin="${ref}" title="Marca como cortado${x.n > 1 ? 's los tramos en proceso' : ''}">■ Terminar</button>` : ''}${comBtn(R, x)}<button data-hoja="${ref}" title="Hoja de corte de este múltiple">🖨</button></div>${svgBar(x.b, col, {op: true, ops: x.ops, rutas: x.rutas})}${comPanel(R, x)}</div>`; }).join('')}</details>`).join('')}
+      <button data-ver="${ref}" title="Ver el tramo con el dibujo de cada pieza, con zoom">🔍 Ver</button>${espHtml(x.bars)}${ep.pend ? `<button data-opigs="${ref}" class="${ep.enP ? '' : 'pri'}" title="Baja el IGS y marca En proceso en ${esc(maq)} ${x.n > 1 ? 'los ' + ep.pend + ' tramos iguales que faltan' : 'el tramo'}">⬇ IGS</button>` : ep.enP ? `<button data-opigs2="${ref}" title="Vuelve a bajar el IGS de este múltiple, con los giros que tenga ahora (por ejemplo, después de girar una pieza). No cambia el estado">⬇ IGS otra vez</button>` : ''}${ep.pend || ep.enP ? `<button data-opzzx="${ref}" title="En prueba: el mismo múltiple en archivo .zzx de TubesT, para abrirlo sin darlo de alta. Revísalo contra el IGS antes de cortar. No cambia el estado: para marcar En proceso usa ⬇ IGS">⬇ ZZX</button>` : ''}${ep.enP ? `<button class="pri" data-opfin="${ref}" title="Marca como cortado${x.n > 1 ? 's los tramos en proceso' : ''}">■ Terminar</button>` : ''}${comBtn(R, x)}<button data-hoja="${ref}" title="Hoja de corte de este múltiple">🖨</button></div>${svgBar(x.b, col, {op: true, ops: x.ops, rutas: x.rutas})}${comPanel(R, x)}</div>`; }).join('')}</details>`).join('')}
   ${S.cuenta && S.cuenta.equipo ? `<p class="mut sm" style="margin:14px 0 0;text-align:right">🖥 Equipo de operador de <b>${esc(maq)}</b> · <a href="#" id="opSalirEq" title="Solo Ingeniería: pide la clave de acceso del servidor">Quitar el modo operador</a></p>` : ''}`;
   const res = S.res;
   $('opOcultar').onclick = () => { S.opOcultar = !S.opOcultar; renderMultOperador(); };
@@ -4030,6 +4031,7 @@ function renderMultOperador(){
     await descargarTramo(x.b, g.label, ids); S.res = resDeGuardado(res.id); renderMultOperador(); });
   // otra vez (Leonardo, 2026-11-26): el operador giró una pieza después de bajarlo y ya no le salía el botón; solo baja, no cambia el estado
   el.querySelectorAll('[data-opigs2]').forEach(b => b.onclick = async () => { const {g, x} = deRef(b.dataset.opigs2); await descargarTramo(x.b, g.label, null); });
+  el.querySelectorAll('[data-opzzx]').forEach(b => b.onclick = async () => { const {g, x} = deRef(b.dataset.opzzx); await descargarZZX(x.b, g.label); });
   el.querySelectorAll('[data-opfin]').forEach(b => b.onclick = async () => { const {x} = deRef(b.dataset.opfin); await terminarVarios(x.bars.filter(bb => bb.estado === 'En proceso').map(bb => bb.id)); S.res = resDeGuardado(res.id); renderMultOperador(); });
   bindComentarios(el, renderMultOperador);
   orientarAlLlegar();   // programa nuevo o caras nuevas: las piezas se orientan solas con la costura del lote de esta máquina
