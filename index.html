@@ -1130,10 +1130,8 @@ const ZZXG = (() => {
   const XH = '<?xml version="1.0" encoding="utf-8"?>\r\n';
   const fnum = v => { let s = String(+(+v).toFixed(4)); if(s.startsWith('0.')) s = s.slice(1); return s; };
   const hex2b = h => new Uint8Array(h.match(/../g).map(x => parseInt(x, 16)));
-  /* curvas como las guarda TubesT (2026-12-09): toda curva es una cúbica de Bézier racional, grado 3 con nudos 0–1. El arco racional
-     de grado 2 se eleva a grado 3 (90°: pesos 1, 0.80474, 0.80474, 1, igual que TubesT). Una spline de grado 1–3 se parte en trozos
-     de Bézier y cada uno se eleva; la de otro grado o sin sujetar se aproxima con cúbicas por muestras. La GW1 no abría los .zzx con
-     arcos de grado 2 ni splines largas */
+  /* respaldo de unaCubica (abajo): la spline que no se puede elevar entera se parte en trozos de Bézier cúbicos y, si tampoco se
+     puede (grado mayor a 3 o sin sujetar), se aproxima con cúbicas por muestras */
   const multN = (T, u) => T.filter(v => Math.abs(v - u) < 1e-9).length;
   function trozosBezier(c){
     const p = c.dg, n = c.kn.length; if(p < 1 || p > 3) return null;
@@ -1158,15 +1156,44 @@ const ZZXG = (() => {
       out.push({k: 'N', dg: 3, kn: [0, 0, 0, 0, 1, 1, 1, 1], cp: [p1, p1.map((v, q) => v + (p2[q] - p0[q])/6), p2.map((v, q) => v - (p3[q] - p1[q])/6), p2], w: [1, 1, 1, 1]}); }
     return out;
   }
+  /* como TubesT Lite (comparado contra 50 .zzx de la GW1, 2026-12-09): cada curva del IGS queda como UNA spline de grado 3 con nudos
+     0–1. La de grado 1–2 se eleva entera: se pasa a trozos de Bézier, cada trozo sube a grado 3 y se unen otra vez (el arco de 90° en
+     dos tramos de 45° queda de 7 puntos, nudos 0,0,0,0,½,½,½,1,1,1,1, como TubesT). La cúbica solo se normaliza a 0–1 */
+  function unaCubica(c){
+    const p = c.dg, n = c.kn.length, [a, b] = dom(c), nk = u => (u - a)/(b - a);
+    if(!(b > a)) return null;
+    if(p === 3) return {k: 'N', dg: 3, kn: c.kn.map(nk), cp: c.cp, w: c.w};
+    if(p < 1 || p > 3) return null;
+    const sujeta = multN(c.kn, c.kn[0]) === p + 1 && multN(c.kn, c.kn[n - 1]) === p + 1; if(!sujeta) return null;
+    const internos = []; c.kn.forEach(u => { if(u > a + 1e-9 && u < b - 1e-9 && !internos.some(v => Math.abs(v - u) < 1e-9)) internos.push(u); });
+    if(internos.some(u => multN(c.kn, u) > p)) return null; internos.sort((x, y) => x - y);
+    let cc = c; for(const u of internos) while(multN(cc.kn, u) < p) cc = insertar(cc, u);
+    if((cc.cp.length - 1) % p) return null;
+    const H = cc.cp.map((q, i) => [q[0]*cc.w[i], q[1]*cc.w[i], q[2]*cc.w[i], cc.w[i]]), cp = [], w = [];
+    for(let s = 0; s + p < H.length; s += p){
+      let Bz = H.slice(s, s + p + 1);
+      for(let g = p; g < 3; g++){ const m = g + 1, P = Bz; Bz = Array.from({length: m + 1}, (_, i) => i === 0 ? P[0] : i === m ? P[g] : P[i - 1].map((v, q) => (i/m)*v + (1 - i/m)*P[i][q])); }
+      (s === 0 ? Bz : Bz.slice(1)).forEach(h => { cp.push([h[0]/h[3], h[1]/h[3], h[2]/h[3]]); w.push(h[3]); });
+    }
+    const kn = [0, 0, 0, 0]; internos.forEach(u => kn.push(nk(u), nk(u), nk(u))); kn.push(1, 1, 1, 1);
+    return {k: 'N', dg: 3, kn, cp, w};
+  }
   /* contorno con rectas y cúbicas; idx = dónde quedó cada tramo original (para el inicio del corte) */
-  function cubicas(segs){ const out = [], idx = []; segs.forEach(pr => { idx.push(out.length); if(pr.k === 'L') out.push(pr); else out.push(...(trozosBezier(pr) || cubicasPorMuestras(pr))); }); return {segs: out, idx}; }
+  function cubicas(segs){ const out = [], idx = []; segs.forEach(pr => { idx.push(out.length); if(pr.k === 'L') out.push(pr); else { const u = unaCubica(pr); if(u) out.push(u); else out.push(...(trozosBezier(pr) || cubicasPorMuestras(pr))); } }); return {segs: out, idx}; }
+  /* alineación como TubesT (2026-12-09): en los .zzx reales los datos de cada recta o curva (bloque Line3D / Spline3D) empiezan siempre en
+     una posición ≡ 4 (mód 8) del archivo, y el primer bloque del tramo lleva 4 bytes de relleno solo cuando hace falta para eso. La
+     plataforma ponía el relleno fijo (siempre en las rectas, nunca en las curvas) y la mitad de los datos quedaban corridos 4 bytes:
+     ni la GW1 ni la GW2 podían leer los .zzx. Se escribe sin relleno y, si los datos no quedan alineados, se reescribe con relleno */
+  function alineado(w, escribe){ const st = w.n; let pos = 0; const datos = () => { pos = w.n; };
+    escribe(false, datos); if(pos % 8 === 4) return; w.n = st; escribe(true, datos); }
+  const datosLinea = (w, pr) => { w.u32(0); w.v3(pr.a); w.v3(sub(pr.b, pr.a)); };
   function seg3(w, pr){
-    if(pr.k === 'L'){ w.blk('Line3D', 1, () => w.u32(0)); w.blk('Line3D', 1); w.blk('Curve3D', 1, () => w.u32(0)); w.blk('Line3D', 1, () => { w.u32(0); w.v3(pr.a); w.v3(sub(pr.b, pr.a)); }); }
-    else { w.blk('Spline3D', 1); w.blk('Spline3D', 1); w.blk('Curve3D', 1, () => w.u32(0));
-      w.blk('Spline3D', 1, () => { w.u32(0); w.u32(pr.cp.length); w.u32(pr.dg); w.u32(pr.kn.length); w.u32(0); pr.kn.forEach(v => w.f64(v)); pr.cp.forEach((p, i) => { w.v3(p); w.f64(pr.w[i]); }); }); }
+    if(pr.k === 'L') alineado(w, (rell, datos) => { w.blk('Line3D', 1, rell ? () => w.u32(0) : null); w.blk('Line3D', 1); w.blk('Curve3D', 1, () => w.u32(0)); w.blk('Line3D', 1, () => { datos(); datosLinea(w, pr); }); });
+    else alineado(w, (rell, datos) => { w.blk('Spline3D', 1, rell ? () => w.u32(0) : null); w.blk('Spline3D', 1); w.blk('Curve3D', 1, () => w.u32(0));
+      w.blk('Spline3D', 1, () => { datos(); w.u32(0); w.u32(pr.cp.length); w.u32(pr.dg); w.u32(pr.kn.length); w.u32(0); pr.kn.forEach(v => w.f64(v)); pr.cp.forEach((p, i) => { w.v3(p); w.f64(pr.w[i]); }); }); });
   }
   function comp3(w, segs){ return w.obj('TGeCompositeCurve3D', () => { w.blk('CompositeCurve3D', 1, () => w.u32(0)); w.blk('Curve3D', 1, () => w.u32(0)); w.blk('CompositeCurve3D', 1, () => { w.u32(0); w.u32(segs.length); }); segs.forEach(pr => seg3(w, pr)); }); }
-  function linea3(w, pr){ return w.obj('TGeLine3D', () => { w.blk('Line3D', 1, () => w.u32(0)); w.blk('Curve3D', 1, () => w.u32(0)); w.blk('Line3D', 1, () => { w.u32(0); w.v3(pr.a); w.v3(sub(pr.b, pr.a)); }); }); }
+  function linea3(w, pr){ return w.obj('TGeLine3D', () => alineado(w, (rell, datos) => { w.blk('Line3D', 1, rell ? () => w.u32(0) : null); w.blk('Curve3D', 1, () => w.u32(0)); w.blk('Line3D', 1, () => { datos(); datosLinea(w, pr); }); })); }
   function seccion2D(w, s){
     if(s.forma === 'Circle') return w.obj('TGeCircularArc2D', () => { w.blk('CircularArc2D', 1); w.blk('CircularArc2D', 1, () => { w.v2([0, 0]); w.f64(s.a); w.f64(0); w.f64(2*PI); w.u32(0); }); });
     const {a, b, Ro: R} = s, L = (p, v) => ({L: [p, v]}), A = (c, st) => ({A: [c, st]});
