@@ -916,12 +916,17 @@ const ZZXG = (() => {
       case 126: { const K = I(1), D = I(2), A = K + D + 1, kb = 7, wb = kb + A + 1, pb = wb + K + 1, vb = pb + 3*(K + 1);
         const kn = [], w = [], cp = []; for(let i = 0; i <= A; i++) kn.push(n(kb + i)); for(let i = 0; i <= K; i++){ w.push(n(wb + i) || 1); cp.push(app(MM, [n(pb + 3*i), n(pb + 3*i + 1), n(pb + 3*i + 2)])); }
         let c = {k: 'N', dg: D, kn, cp, w}; c = recortar(c, n(vb), n(vb + 1));
-        if(D === 1 && c.cp.length === 2) out.push({k: 'L', a: c.cp[0], b: c.cp[1]}); else out.push(c); break; }
+        out.push(recta(c)); break; }
       case 106: { const ip = I(1), N = I(2), P = []; if(ip === 1){ for(let k = 0; k < N; k++) P.push([n(4 + 2*k), n(5 + 2*k), n(3)]); } else { const st = ip === 2 ? 3 : 6; for(let k = 0; k < N; k++) P.push([n(3 + st*k), n(4 + st*k), n(5 + st*k)]); }
         for(let k = 0; k + 1 < P.length; k++) out.push({k: 'L', a: app(MM, P[k]), b: app(MM, P[k + 1])}); break; }
       default: throw new Error('El IGS trae una curva de tipo ' + e.type + ' que todavía no se convierte a .zzx');
     }
   }
+  // una spline con los puntos de control en línea y en orden es una recta (810-LATERAL trae las orillas de la esquina como spline
+  // de grado 3): así se reconoce la orilla del tubo y no se toma por una raya dibujada sobre la cara (2026-12-09)
+  function recta(c){ const a = c.cp[0], b = c.cp[c.cp.length - 1], v = sub(b, a), l = len(v); if(l < 1e-6) return c; let t0 = -1e-6;
+    for(const q of c.cp){ const w = sub(q, a), t = (w[0]*v[0] + w[1]*v[1] + w[2]*v[2])/l; if(len(w.map((x, i) => x - t*v[i]/l)) > 1e-4 || t < t0) return c; t0 = t - 1e-6; }
+    return {k: 'L', a, b}; }
   const mapP = (pr, f) => pr.k === 'L' ? {k: 'L', a: f(pr.a), b: f(pr.b)} : Object.assign({}, pr, {cp: pr.cp.map(f)});
   const ini = pr => pr.k === 'L' ? pr.a : pr.cp[0], fin = pr => pr.k === 'L' ? pr.b : pr.cp[pr.cp.length - 1];
   const medio = pr => { if(pr.k === 'L') return pr.a.map((v, i) => (v + pr.b[i])/2); const [a, b] = dom(pr); return evalN(pr, (a + b)/2); };
