@@ -818,17 +818,23 @@ const ZB2 = (() => {
   const CRC = (() => { const t = new Uint32Array(256); for(let n = 0; n < 256; n++){ let c = n; for(let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0; } return t; })();
   const crc32 = b => { let c = 0xffffffff; for(let i = 0; i < b.length; i++) c = CRC[(c ^ b[i]) & 255] ^ (c >>> 8); return (c ^ 0xffffffff) >>> 0; };
   async function deflate(b){ const cs = new CompressionStream('deflate-raw'); const w = cs.writable.getWriter(); w.write(b); w.close(); return new Uint8Array(await new Response(cs.readable).arrayBuffer()); }
+  // igual que el ZIP que guarda TubesT 7.1.27.1: «hecho por» 6.3 (FAT), sin atributos de archivo, marca de tiempo NTFS en el
+  // directorio central y, si comprimir no achica el archivo (sign), va sin comprimir (versión 1.0)
   async function zip(entries, fecha){
     const d = fecha || new Date(), dt = ((d.getHours() << 11) | (d.getMinutes() << 5) | (d.getSeconds() >> 1)) & 0xffff, dd = (((d.getFullYear() - 1980) << 9) | ((d.getMonth() + 1) << 5) | d.getDate()) & 0xffff;
+    const ft = (BigInt(d.getTime()) + 11644473600000n)*10000n;   // FILETIME: centenas de ns desde 1601
+    const ntfs = new DataView(new ArrayBuffer(36)); ntfs.setUint16(0, 0x000a, true); ntfs.setUint16(2, 32, true); ntfs.setUint16(8, 1, true); ntfs.setUint16(10, 24, true); ntfs.setBigUint64(12, ft, true); ntfs.setBigUint64(28, ft, true);
+    const extra = new Uint8Array(ntfs.buffer);
     const enc = new TextEncoder(), parts = [], cen = []; let off = 0;
     for(const e of entries){
-      const name = enc.encode(e.name), dir = e.data == null, raw = dir ? new Uint8Array(0) : e.data, comp = dir ? raw : await deflate(raw), crc = dir ? 0 : crc32(raw), meth = dir ? 0 : 8;
-      const h = new DataView(new ArrayBuffer(30)); h.setUint32(0, 0x04034b50, true); h.setUint16(4, 20, true); h.setUint16(6, 0, true); h.setUint16(8, meth, true); h.setUint16(10, dt, true); h.setUint16(12, dd, true);
+      const name = enc.encode(e.name), dir = e.data == null, raw = dir ? new Uint8Array(0) : e.data, def = dir ? raw : await deflate(raw), guardar = dir || def.length >= raw.length;
+      const comp = guardar ? raw : def, crc = dir ? 0 : crc32(raw), meth = guardar ? 0 : 8, ver = dir || !guardar ? 20 : 10;
+      const h = new DataView(new ArrayBuffer(30)); h.setUint32(0, 0x04034b50, true); h.setUint16(4, ver, true); h.setUint16(6, 0, true); h.setUint16(8, meth, true); h.setUint16(10, dt, true); h.setUint16(12, dd, true);
       h.setUint32(14, crc, true); h.setUint32(18, comp.length, true); h.setUint32(22, raw.length, true); h.setUint16(26, name.length, true); h.setUint16(28, 0, true);
       parts.push(new Uint8Array(h.buffer), name, comp);
-      const c = new DataView(new ArrayBuffer(46)); c.setUint32(0, 0x02014b50, true); c.setUint16(4, 20, true); c.setUint16(6, 20, true); c.setUint16(8, 0, true); c.setUint16(10, meth, true); c.setUint16(12, dt, true); c.setUint16(14, dd, true);
-      c.setUint32(16, crc, true); c.setUint32(20, comp.length, true); c.setUint32(24, raw.length, true); c.setUint16(28, name.length, true); c.setUint32(38, dir ? 0x10 : 0x20, true); c.setUint32(42, off, true);
-      cen.push(new Uint8Array(c.buffer), name); off += 30 + name.length + comp.length;
+      const c = new DataView(new ArrayBuffer(46)); c.setUint32(0, 0x02014b50, true); c.setUint16(4, 0x3f, true); c.setUint16(6, ver, true); c.setUint16(8, 0, true); c.setUint16(10, meth, true); c.setUint16(12, dt, true); c.setUint16(14, dd, true);
+      c.setUint32(16, crc, true); c.setUint32(20, comp.length, true); c.setUint32(24, raw.length, true); c.setUint16(28, name.length, true); c.setUint16(30, extra.length, true); c.setUint32(38, 0, true); c.setUint32(42, off, true);
+      cen.push(new Uint8Array(c.buffer), name, extra); off += 30 + name.length + comp.length;
     }
     const cl = cen.reduce((s, x) => s + x.length, 0), z = new DataView(new ArrayBuffer(22)); z.setUint32(0, 0x06054b50, true); z.setUint16(8, entries.length, true); z.setUint16(10, entries.length, true); z.setUint32(12, cl, true); z.setUint32(16, off, true);
     return new Blob([...parts, ...cen, new Uint8Array(z.buffer)], {type: 'application/octet-stream'});
@@ -1119,6 +1125,36 @@ const ZZXG = (() => {
   const XH = '<?xml version="1.0" encoding="utf-8"?>\r\n';
   const fnum = v => { let s = String(+(+v).toFixed(4)); if(s.startsWith('0.')) s = s.slice(1); return s; };
   const hex2b = h => new Uint8Array(h.match(/../g).map(x => parseInt(x, 16)));
+  /* curvas como las guarda TubesT (2026-12-09): toda curva es una cúbica de Bézier racional, grado 3 con nudos 0–1. El arco racional
+     de grado 2 se eleva a grado 3 (90°: pesos 1, 0.80474, 0.80474, 1, igual que TubesT). Una spline de grado 1–3 se parte en trozos
+     de Bézier y cada uno se eleva; la de otro grado o sin sujetar se aproxima con cúbicas por muestras. La GW1 no abría los .zzx con
+     arcos de grado 2 ni splines largas */
+  const multN = (T, u) => T.filter(v => Math.abs(v - u) < 1e-9).length;
+  function trozosBezier(c){
+    const p = c.dg, n = c.kn.length; if(p < 1 || p > 3) return null;
+    const sujeta = multN(c.kn, c.kn[0]) === p + 1 && multN(c.kn, c.kn[n - 1]) === p + 1; if(!sujeta) return null;
+    const [a, b] = dom(c), internos = []; c.kn.forEach(u => { if(u > a + 1e-9 && u < b - 1e-9 && !internos.some(v => Math.abs(v - u) < 1e-9)) internos.push(u); });
+    if(internos.some(u => multN(c.kn, u) > p)) return null;
+    let cc = c; for(const u of internos) while(multN(cc.kn, u) < p) cc = insertar(cc, u);
+    if((cc.cp.length - 1) % p) return null;
+    const H = cc.cp.map((q, i) => [q[0]*cc.w[i], q[1]*cc.w[i], q[2]*cc.w[i], cc.w[i]]), out = [];
+    for(let s = 0; s + p < H.length; s += p){
+      let Bz = H.slice(s, s + p + 1);
+      for(let g = p; g < 3; g++){ const m = g + 1, P = Bz; Bz = Array.from({length: m + 1}, (_, i) => i === 0 ? P[0] : i === m ? P[g] : P[i - 1].map((v, q) => (i/m)*v + (1 - i/m)*P[i][q])); }
+      const cp = Bz.map(h => [h[0]/h[3], h[1]/h[3], h[2]/h[3]]);
+      if(Math.max(len(sub(cp[1], cp[0])), len(sub(cp[2], cp[1])), len(sub(cp[3], cp[2]))) < 1e-6) continue;   // trozo de largo cero
+      out.push({k: 'N', dg: 3, kn: [0, 0, 0, 0, 1, 1, 1, 1], cp, w: Bz.map(h => h[3])});
+    }
+    return out.length ? out : null;
+  }
+  function cubicasPorMuestras(c){   // Catmull-Rom → Bézier, sin pesos
+    const [a, b] = dom(c), nS = Math.max(8, 4*(c.cp.length - c.dg)), P = Array.from({length: nS + 1}, (_, i) => evalN(c, a + (b - a)*i/nS)), out = [];
+    for(let i = 0; i < nS; i++){ const p0 = P[Math.max(0, i - 1)], p1 = P[i], p2 = P[i + 1], p3 = P[Math.min(nS, i + 2)];
+      out.push({k: 'N', dg: 3, kn: [0, 0, 0, 0, 1, 1, 1, 1], cp: [p1, p1.map((v, q) => v + (p2[q] - p0[q])/6), p2.map((v, q) => v - (p3[q] - p1[q])/6), p2], w: [1, 1, 1, 1]}); }
+    return out;
+  }
+  /* contorno con rectas y cúbicas; idx = dónde quedó cada tramo original (para el inicio del corte) */
+  function cubicas(segs){ const out = [], idx = []; segs.forEach(pr => { idx.push(out.length); if(pr.k === 'L') out.push(pr); else out.push(...(trozosBezier(pr) || cubicasPorMuestras(pr))); }); return {segs: out, idx}; }
   function seg3(w, pr){
     if(pr.k === 'L'){ w.blk('Line3D', 1, () => w.u32(0)); w.blk('Line3D', 1); w.blk('Curve3D', 1, () => w.u32(0)); w.blk('Line3D', 1, () => { w.u32(0); w.v3(pr.a); w.v3(sub(pr.b, pr.a)); }); }
     else { w.blk('Spline3D', 1); w.blk('Spline3D', 1); w.blk('Curve3D', 1, () => w.u32(0));
@@ -1132,13 +1168,15 @@ const ZZXG = (() => {
     const top = [L([a - R, b], [-2*(a - R), 0]), A([-(a - R), b - R], PI/2), L([-a, b - R], [0, -2*(b - R)]), A([-(a - R), -(b - R)], PI), L([-(a - R), -b], [2*(a - R), 0]), A([a - R, -(b - R)], 3*PI/2), L([a, -(b - R)], [0, 2*(b - R)]), A([a - R, b - R], 0)];
     const segs = s.forma === 'Square' ? top : top.slice(6).concat(top.slice(0, 6));
     return w.obj('TGeCompositeCurve2D', () => { w.blk('CompositeCurve2D', 1, () => w.u32(0)); w.blk('CompositeCurve2D', 1, () => w.u32(segs.length));
-      segs.forEach(sg => { if(sg.L){ w.blk('Line2D', 1, () => w.u32(0)); w.blk('Line2D', 1); w.blk('Line2D', 1, () => { w.v2(sg.L[0]); w.v2(sg.L[1]); }); }
+      // como TubesT: solo la primera recta de la sección lleva el entero inicial
+      segs.forEach((sg, i) => { if(sg.L){ w.blk('Line2D', 1, i === 0 ? () => w.u32(0) : null); w.blk('Line2D', 1); w.blk('Line2D', 1, () => { w.v2(sg.L[0]); w.v2(sg.L[1]); }); }
         else { w.blk('CircularArc2D', 1); w.blk('CircularArc2D', 1); w.blk('CircularArc2D', 1, () => { w.v2(sg.A[0]); w.f64(R); w.f64(sg.A[1]); w.f64(PI/2); w.u32(0); }); } }); });
   }
   async function zzx(text, opts){
     opts = opts || {}; const md = modelo(text, opts), s = md.seccion, fecha = opts.fecha || new Date();
     const p2 = v => String(v).padStart(2, '0'), ymd = fecha.getFullYear() + p2(fecha.getMonth() + 1) + p2(fecha.getDate()), hms = p2(fecha.getHours()) + ':' + p2(fecha.getMinutes()) + ':' + p2(fecha.getSeconds());
-    const formas = md.cortes.map(l => ({cut: 1, code: l.code, n: l.n, st: l.st, geo: l.segs, inner: l.inner && l.inner.segs})).concat(md.orillas.map(o => ({cut: 0, code: 0, n: [0, 0, 0], st: 0, linea: o.pr, innerLinea: o.inner})));
+    const formas = md.cortes.map(l => { const g = cubicas(l.segs), k = Math.floor(l.st);
+      return {cut: 1, code: l.code, n: l.n, st: (g.idx[k] != null ? g.idx[k] : 0) + (l.st - k), geo: g.segs, inner: l.inner && cubicas(l.inner.segs).segs}; }).concat(md.orillas.map(o => ({cut: 0, code: 0, n: [0, 0, 0], st: 0, linea: o.pr, innerLinea: o.inner})));
     formas.forEach((f, i) => f.h = 1004 + i);
     // LiteGeos
     const lite = B.archivo(w => { seccion2D(w, s); formas.forEach(f => { if(f.cut){ f.ga = comp3(w, f.geo); if(f.inner) f.ia = comp3(w, f.inner); } else { f.ga = linea3(w, f.linea); if(f.innerLinea) f.ia = linea3(w, f.innerLinea); } }); });
@@ -1171,7 +1209,6 @@ const ZZXG = (() => {
   }
   return {modelo, zzx, evalN, TECH};
 })();
-
 
 /* ===== Optimizador de múltiples de tubular (1D) y consumos reales ===== */
 const OPT = (() => {
