@@ -1595,9 +1595,13 @@ let MEAS = (() => { try{ const m = JSON.parse(localStorage.getItem('mt-meas') ||
 const saveMeas = () => { try{ localStorage.setItem('mt-meas', JSON.stringify(MEAS)); }catch(e){} };
 
 /* ======================= Backend (Apps Script o local) ======================= */
-/* clave de acceso del Apps Script: solo en este equipo (no va en el código, en la configuración ni en el respaldo) */
+/* clave de acceso del Apps Script: solo en este equipo (no va en el código, en la configuración ni en el respaldo).
+   Se guarda dos veces, en localStorage y en IndexedDB (ver restaurarFijos). localStorage es uno solo para todo el sitio (OEE,
+   Programación Troqueles, junquillo y Láser Tubo, unos 5 MB): si el OEE lo llena, la clave no se guardaba, sin ningún aviso, y el
+   equipo la volvía a pedir en cada entrada (PC de GW1, 2026-12-11). Lo mismo con el modo «equipo de operador» */
 let CLAVE = (() => { try{ return localStorage.getItem('mt-clave') || ''; }catch(e){ return ''; } })();
-const saveClave = () => { try{ if(CLAVE) localStorage.setItem('mt-clave', CLAVE); else localStorage.removeItem('mt-clave'); }catch(e){} };
+// si localStorage está lleno, se quita la clave anterior de ahí (quitar siempre se puede) y queda la de IndexedDB
+const saveClave = () => { try{ if(CLAVE) localStorage.setItem('mt-clave', CLAVE); else localStorage.removeItem('mt-clave'); }catch(e){ try{ localStorage.removeItem('mt-clave'); }catch(x){} } return DIRDB.guardar(CLAVE || null, 'fijo-clave'); };
 const MSG_CLAVE = 'Falta la clave de acceso o es incorrecta: escríbela en Configuración → Conexión.';
 const errSrv = d => { const e = new Error(d.auth === 'clave' ? MSG_CLAVE : d.error); if(d.auth) e.auth = d.auth; S.authErr = d.auth === 'clave'; return e; };
 const API = {
@@ -1659,6 +1663,7 @@ const CFG_COMP_ID = 'CFG-COMPARTIDA', CFG_COMP_CAMPOS = ['caraARegla', 'programa
    y cada tubular con extensión). Cada pantalla relee el servidor cada minuto y adopta lo nuevo; se ve quién y cuándo lo cambió. */
 const CFG_V2_ID = 'CFG-COMPARTIDA-2';
 const CARAS_ID = 'CARAS-A';   // renglón especial con la cara A de cada pieza (ver «Costura y cara A»)
+const EQ_ID = 'EQUIPO-';   // renglón especial por máquina con el diagnóstico de su equipo de operador (ver registrarEquipo)
 const COM_ID = 'COMENT-', COM_MAX = 45000, COM_TXT_MAX = 300;   // renglón especial por programa con los comentarios de sus múltiples (ver «Comentarios»)
 const copia = v => v === undefined ? undefined : JSON.parse(JSON.stringify(v));
 const paqueteObj = () => { const cfg = {}; CFG_COMP_CAMPOS.forEach(k => { if(k in CFG && CFG[k] !== undefined) cfg[k] = copia(CFG[k]); }); return {cfg, suelta: copia(SUELTA), pzm: copia(PZM), elec: copia(ELEC)}; };
@@ -1711,7 +1716,7 @@ async function compartirCfg(primera, forzar){
   }catch(e){ toast('No se pudo compartir la configuración: ' + e.message + '. Se vuelve a intentar al rato.', 'er'); }
   S.cfgSubiendo = false;
 }
-const esEspecial = p => p.id === CFG_COMP_ID || p.id === CFG_V2_ID || p.id === CARAS_ID || String(p.id).startsWith(BORR_ID + '-') || String(p.id).startsWith(COM_ID);
+const esEspecial = p => p.id === CFG_COMP_ID || p.id === CFG_V2_ID || p.id === CARAS_ID || String(p.id).startsWith(BORR_ID + '-') || String(p.id).startsWith(COM_ID) || String(p.id).startsWith(EQ_ID);
 const quitarCfgDeProgramas = () => { S.db.programas = (S.db.programas || []).filter(p => !esEspecial(p)); };
 /* al leer el servidor: este equipo adopta la configuración compartida; si tiene cambios sin subir, se mezclan y se suben */
 function aplicarCfgCompartida(){
@@ -1927,7 +1932,7 @@ const esBanco = () => /^(localhost|127\.0\.0\.1)$/.test(location.hostname);
 /* Equipo de operador (Leonardo, 2026-11-20): la PC de una máquina queda fija como de operador de esa máquina, sin importar qué cuenta
    del OEE esté abierta en el navegador (si en GW1 se quedaba abierta la sesión de un programador, el operador entraba como programador).
    Lo activa un programador en Configuración; para quitarlo se pide la clave de acceso del servidor. Se guarda solo en ese equipo. */
-const equipoOp = () => { try{ const e = JSON.parse(localStorage.getItem('mt-equipo-op') || 'null'); return e && (CFG.maquinas || []).includes(e.maq) ? e : null; }catch(e){ return null; } };
+const equipoOp = () => { try{ let ls = null; try{ ls = localStorage.getItem('mt-equipo-op'); }catch(x){} const e = JSON.parse(ls || EQUIPO_MEM || 'null'); return e && (CFG.maquinas || []).includes(e.maq) ? e : null; }catch(e){ return null; } };
 function cuentaOEE(){
   const c = cuentaOEEBase(), eq = equipoOp(); if(!eq) return c;
   return {id: c ? c.id : 'equipo-' + eq.maq, nombre: c && c.operador ? c.nombre : 'Operador ' + eq.maq, usuario: c && c.operador ? c.usuario : '', rol: 'operador', maq: eq.maq, operador: true, equipo: true};
@@ -2245,8 +2250,32 @@ function cargarLocal(files){
 const DIRDB = {
   abrir: () => new Promise((ok, ko) => { const r = indexedDB.open('mt-carpeta', 1); r.onupgradeneeded = () => r.result.createObjectStore('h'); r.onsuccess = () => ok(r.result); r.onerror = () => ko(r.error); }),
   async leer(k){ try{ const db = await this.abrir(); return await new Promise(ok => { const q = db.transaction('h').objectStore('h').get(k); q.onsuccess = () => ok(q.result || null); q.onerror = () => ok(null); }); }catch(e){ return null; } },
-  async guardar(h, k){ try{ const db = await this.abrir(); db.transaction('h', 'readwrite').objectStore('h').put(h, k); }catch(e){} }
+  // espera a que quede escrito: después de guardar a veces se recarga la página y la escritura se perdía
+  async guardar(h, k){ try{ const db = await this.abrir(); await new Promise(ok => { const tx = db.transaction('h', 'readwrite'); tx.objectStore('h').put(h, k); tx.oncomplete = tx.onerror = tx.onabort = () => ok(); }); }catch(e){} }
 };
+/* al entrar: lo que localStorage perdió (o no pudo guardar por estar lleno) se recupera de IndexedDB, y lo que solo estaba en
+   localStorage se copia a IndexedDB. También se anota con qué entró el equipo, para el diagnóstico (registrarEquipo) */
+const AL_INICIO = {clave: !!CLAVE, equipo: false, carpeta: false};
+let EQUIPO_MEM = null;
+async function restaurarFijos(){
+  const c = await DIRDB.leer('fijo-clave'), e = await DIRDB.leer('fijo-equipo'); let le = null;
+  try{ le = localStorage.getItem('mt-equipo-op'); }catch(x){}
+  AL_INICIO.equipo = !!le; AL_INICIO.carpeta = !!(await DIRDB.leer('zzx')); AL_INICIO.respaldo = !!(c || e);
+  if(!CLAVE && c){ CLAVE = c; try{ localStorage.setItem('mt-clave', c); }catch(x){} }
+  else if(CLAVE && c !== CLAVE) await DIRDB.guardar(CLAVE, 'fijo-clave');
+  if(!le && e){ EQUIPO_MEM = e; try{ localStorage.setItem('mt-equipo-op', e); }catch(x){} }
+  else if(le && le !== e) await DIRDB.guardar(le, 'fijo-equipo');
+  // que el navegador no borre lo guardado del sitio cuando falte espacio en disco (Chrome y Edge lo deciden sin preguntar)
+  try{ if(navigator.storage && navigator.storage.persist && /Chrome|Edg/.test(navigator.userAgent)) S.persistido = await navigator.storage.persist(); }catch(x){}
+  await medirCuota();
+}
+/* cuota de almacenamiento del sitio, solo para el diagnóstico: en una ventana InPrivate, de Incógnito o de Invitado vive en memoria y
+   suele ser menor que 2 veces el límite de memoria de JavaScript (ahí todo se borra al cerrar la ventana). No es seguro: en un disco
+   casi lleno la normal también sale chica, por eso solo se anota como «posible InPrivate» y no se avisa al operador */
+async function medirCuota(){
+  try{ const lim = performance.memory && performance.memory.jsHeapSizeLimit, {quota} = await navigator.storage.estimate();
+    S.cuotaGB = quota ? +(quota/1e9).toFixed(1) : null; S.privada = !!(lim && quota && quota < lim*2); }catch(e){}
+}
 const fechaArchivo = () => { const d = new Date(), p = v => String(v).padStart(2, '0'); return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`; };
 
 /* ======================= Carpeta central por modelo (OneDrive que ven GW1 y GW2) ======================= */
@@ -3995,11 +4024,11 @@ function renderLib(){
    Sin generar, sin aprobar, sin configuración y sin leer toda la carpeta central: cada tramo con su estado; al bajar su IGS
    (se arma con los IGS de sus piezas, leídos por su ruta) queda "En proceso" en su máquina, y se termina aquí mismo. */
 /* quitar el modo operador del equipo: solo Ingeniería, con la clave de acceso del servidor */
-function salirEquipoOp(){
+async function salirEquipoOp(){
   const v = prompt('Para quitar el modo operador de este equipo, escribe la clave de acceso del servidor (la tiene Ingeniería):');
   if(v == null) return;
   if(!CLAVE || v.trim() !== CLAVE) return toast('Clave incorrecta: el equipo sigue en modo operador', 'er');
-  try{ localStorage.removeItem('mt-equipo-op'); }catch(e){} location.reload();
+  try{ localStorage.removeItem('mt-equipo-op'); }catch(e){} EQUIPO_MEM = null; await DIRDB.guardar(null, 'fijo-equipo'); location.reload();
 }
 /* tarjeta de Configuración (solo programadores): dejar esta PC fija como equipo de operador de una máquina */
 function cardEquipoOp(){
@@ -4008,9 +4037,9 @@ function cardEquipoOp(){
     ${maqsCfg().map(m => `<button data-eqop="${esc(m)}">Dejar este equipo como el de ${esc(m)}</button>`).join('')}</div></div>`;
 }
 function bindEquipoOp(el){
-  el.querySelectorAll('[data-eqop]').forEach(b => b.onclick = () => { const m = b.dataset.eqop;
+  el.querySelectorAll('[data-eqop]').forEach(b => b.onclick = async () => { const m = b.dataset.eqop;
     if(!confirm(`¿Dejar este equipo como equipo de operador de ${m}?\n\nDesde ahora, en este navegador Láser Tubo solo muestra los múltiples aprobados de ${m} y el inventario de recortes, aunque se entre con otra cuenta del OEE.\nPara quitarlo se pide la clave de acceso del servidor.`)) return;
-    try{ localStorage.setItem('mt-equipo-op', JSON.stringify({maq: m, desde: Date.now(), por: (S.cuenta && S.cuenta.nombre) || ''})); }catch(e){}
+    const eq = JSON.stringify({maq: m, desde: Date.now(), por: (S.cuenta && S.cuenta.nombre) || ''}); try{ localStorage.setItem('mt-equipo-op', eq); }catch(e){ try{ localStorage.removeItem('mt-equipo-op'); }catch(x){} } await DIRDB.guardar(eq, 'fijo-equipo');
     location.reload(); });
 }
 /* la clave de acceso del servidor se guarda en cada equipo y el operador no tiene Configuración: si a este equipo le falta (o es otra),
@@ -4018,12 +4047,13 @@ function bindEquipoOp(el){
 function claveOperadorHtml(){
   return `<div class="card" style="max-width:720px;border-color:var(--red)"><h3 style="margin:0 0 6px">🔑 Este equipo no tiene la clave de acceso del servidor</h3>
     <p class="sm" style="margin:0 0 10px">Sin ella no se pueden ver los múltiples aprobados ni bajar sus IGS. Pide a Ingeniería de Procesos o al líder de Láser que la escriba aquí; se guarda solo en este equipo y no se vuelve a pedir.</p>
-    <div class="row"><input id="opClave" type="password" placeholder="Clave de acceso" autocomplete="off" spellcheck="false" style="width:260px"><button class="pri" id="opClaveOk">Guardar y entrar</button><span id="opClaveMsg" class="sm"></span></div></div>`;
+    <div class="row"><input id="opClave" type="password" placeholder="Clave de acceso" autocomplete="off" spellcheck="false" style="width:260px"><button class="pri" id="opClaveOk">Guardar y entrar</button><span id="opClaveMsg" class="sm"></span></div>
+    <p class="mut sm" style="margin:8px 0 0;opacity:.7" title="Para revisar por qué este equipo vuelve a pedir la clave">v${verCorta()} · ${esc(navegadorTxt())} · ${S.privada ? 'posible InPrivate' : 'ventana normal'}${S.cuotaGB ? ' · cuota ' + S.cuotaGB + ' GB' : ''} · guardado ${S.persistido ? 'permanente' : 'normal'}${AL_INICIO.respaldo ? ' · con respaldo' : ''}</p></div>`;
 }
 function bindClaveOperador(){
   const ok = async () => { const v = $('opClave').value.trim(); if(!v) return; const m = $('opClaveMsg'); m.textContent = 'Revisando…'; m.style.color = 'var(--text2)';
-    CLAVE = v; saveClave();
-    try{ await API.cargar(); S.authErr = false; S.res = null; toast('Clave guardada en este equipo'); renderAll(); reconectarCentral(); }
+    CLAVE = v; await saveClave();
+    try{ await API.cargar(); S.authErr = false; S.res = null; toast('Clave guardada en este equipo'); renderAll(); reconectarCentral(); registrarEquipo(); }
     catch(e){ m.textContent = e.auth === 'clave' ? 'La clave no es correcta' : 'No se pudo leer el servidor: ' + e.message; m.style.color = 'var(--red)'; } };
   $('opClaveOk').onclick = ok; $('opClave').onkeydown = e => { if(e.key === 'Enter') ok(); };
 }
@@ -4035,7 +4065,18 @@ function tarjetaCarpetaOp(){
     ${err ? `<span class="sub" style="color:var(--red)"><b>${esc(err)}</b></span>` : ''}<span class="sub">${fsa ? (err ? 'Arrástrala al recuadro punteado, o prueba otra vez la ventana de carpetas o el «Selector sencillo» (ese hay que repetirlo cada vez que se abre la página).' : 'Solo la primera vez en este equipo: después se recuerda.') : 'Este navegador no puede recordar carpetas: hay que elegirla cada vez que se abre la página. En Chrome o Edge se elige una sola vez.'}</span></span>
     <button class="pri" id="opCarpeta" data-conecta>${err && fsa ? 'Elegir la carpeta otra vez' : 'Conectar carpeta central'}</button>${err && fsa ? '<button id="opClasica" data-conecta title="Selector de carpetas de siempre: el navegador pide confirmar que la página vea los archivos (no se sube nada). No se recuerda: hay que repetirlo cada vez que se abre la página.">Selector sencillo</button>' : ''}</div>
     <div style="margin-top:10px;padding:14px;border:2px dashed var(--${err ? 'red' : 'amber'});border-radius:var(--radius-lg);text-align:center">📂 <b>O arrastra aquí la carpeta</b> TUBO LASER - DIBUJOS POR MODELO desde el Explorador de Windows (OneDrive)<span class="sub">No usa la ventana de carpetas${arr ? ' y queda recordada en este equipo' : ''}.</span></div>
-    <p class="mut sm" style="margin:8px 0 0;opacity:.7" title="Para revisar en qué equipo y navegador falla">v${verCorta()} · ${esc(navegadorTxt())} · ventana de carpetas: ${fsa ? 'sí' : 'no'} · arrastrar: ${arr ? 'se recuerda' : 'solo esta vez'}${window.top !== window ? ' · dentro de otra página' : ''}</p></div>`;
+    <p class="mut sm" style="margin:8px 0 0;opacity:.7" title="Para revisar en qué equipo y navegador falla">v${verCorta()} · ${esc(navegadorTxt())} · ventana de carpetas: ${fsa ? 'sí' : 'no'} · arrastrar: ${arr ? 'se recuerda' : 'solo esta vez'}${window.top !== window ? ' · dentro de otra página' : ''}${S.privada ? ' · posible InPrivate' : ''}</p></div>`;
+}
+/* diagnóstico del equipo de operador en el servidor: un renglón por máquina que se sobrescribe en cada entrada, con el navegador y
+   lo que el equipo tenía guardado al abrir la página. Si al entrar faltan la clave o la carpeta que ya se habían dado, ese navegador
+   está borrando lo guardado; así se sabe sin pedir pruebas en la máquina (PC de GW1, 2026-12-11) */
+async function registrarEquipo(){
+  if(!API.on() || !CLAVE || S.authErr || !S.cuenta || esBanco()) return;
+  const maq = maqOperador() || 'SIN-MAQUINA';
+  const d = {ts: Date.now(), maq, cuenta: S.cuenta.usuario || S.cuenta.nombre || '', equipoFijo: !!S.cuenta.equipo, nav: navegadorTxt(), ver: verCorta(),
+    posibleInPrivate: !!S.privada, cuotaGB: S.cuotaGB, persistente: !!S.persistido, alInicio: AL_INICIO, carpetaConectada: !!S.cenDir, ruta: location.pathname};
+  try{ await API.upsert('programas', [{id: EQ_ID + maq, fecha: '__NOW__', archivo: 'No borrar: diagnóstico del equipo de operador (Láser Tubo)', estado: 'Configuración', resumen: JSON.stringify(d)}]); }catch(e){}
+  quitarCfgDeProgramas();
 }
 const navegadorTxt = () => { const u = navigator.userAgent, m = (re, n) => { const x = u.match(re); return x ? n + ' ' + x[1] : ''; };
   return m(/Edg\/(\d+)/, 'Edge') || m(/OPR\/(\d+)/, 'Opera') || m(/Firefox\/(\d+)/, 'Firefox') || m(/Chrome\/(\d+)/, 'Chrome') || m(/Version\/(\d+).*Safari/, 'Safari') || 'otro navegador'; };
@@ -4848,6 +4889,8 @@ window.addEventListener('storage', e => { if([OEE_USER_KEY, OEE_AUTH_KEY, OEE_DE
   setConn(); let t = 'prog'; try{ t = localStorage.getItem('mt-tab') || 'prog'; }catch(e){}
   if(t === 'oee') t = 'prog';
   try{ S.multMaq = localStorage.getItem('mt-multmaq') || ''; }catch(e){}
+  // clave y modo «equipo de operador» desde su respaldo en IndexedDB, si localStorage los perdió (antes de leer la cuenta)
+  await restaurarFijos();
   // nivel de la cuenta del OEE de este navegador: el operador entra directo a sus múltiples aprobados
   S.cuenta = cuentaOEE();
   if(!S.cuenta){ pantallaSinSesion(); return; }
@@ -4856,7 +4899,7 @@ window.addEventListener('storage', e => { if([OEE_USER_KEY, OEE_AUTH_KEY, OEE_DE
   // 1) configuración compartida y programas aprobados (servidor), antes de leer el programa
   try{ await API.cargar(); }catch(e){ if(e.auth === 'clave'){ if(esOperador()) toast('Este equipo no tiene la clave de acceso del servidor: escríbela en Múltiples de corte (una sola vez)', 'er'); else { showTab('cfg'); toast(MSG_CLAVE, 'er'); } } else toast('No se pudo leer el servidor: ' + e.message, 'er'); }
   // el operador no carga programa ni biblioteca: ve los aprobados de su máquina y solo se conecta la carpeta para bajar IGS
-  if(esOperador()){ renderAll(); restaurarTrasActualizar(); reconectarCentral(); return; }
+  if(esOperador()){ renderAll(); restaurarTrasActualizar(); reconectarCentral().catch(() => {}).then(registrarEquipo); return; }
   // 2) programa: el último que se usó en este equipo (Excel o el del OEE de esa fecha); si no, el del OEE de hoy o el siguiente
   if(!S.ops.length){ let u = null; try{ u = JSON.parse(localStorage.getItem('mt-prog') || 'null'); }catch(e){}
     const P = programasOEE();
